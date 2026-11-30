@@ -1,8 +1,8 @@
 # Harness Degradation 数据集 v9
 
-共 **48** 条样本，编号 V3-01…V3-48，来自 32 个开源项目的真实 commit，没有构造数据。每条样本给出一次库变更和当时的 fuzz harness，任务是判断 harness 是否已经退化、需要更新。
+共 **47** 条样本（原 V3-01…V3-48 中 V3-18 因同一改动命中多个标签、已移至 extension/，不计入），来自 32 个开源项目的真实 commit，没有构造数据。每条样本给出一次库变更和当时的 fuzz harness，任务是判断 harness 是否已经退化、需要更新。
 
-schema 3.0 · 更新于 2026-11-09
+schema 3.0 · 更新于 2026-11-24
 
 ## 目录结构
 
@@ -11,7 +11,7 @@ dataset/
   cases/              48 条样本
     positive/<显隐>/<引入>/<类型>/<样本>/
     negative/<显隐>/<类型>/<样本>/
-  extension/          4 条目：2 条扩展样本 + 2 条被替换下来的旧样本，都不计入 48 条
+  extension/          5 条目：2 条扩展样本 + 2 条被替换下来的旧样本 + 1 条因多标签移出的样本（V3-18），都不计入 47 条
   dataset.json        机器可读清单：分布、样本列表、判定标准、采集偏差
   canonical_map.csv   项目 → 规范仓库、样本编号
   known_windows.csv   已知退化窗口，阴性样本的 M 不能落在同一 harness 的窗口内（也含没有样本的项目）
@@ -57,27 +57,27 @@ verification/   实验记录和修复 diff
 
 ## 分布
 
-每个格子都达到目标：阳性每格 1 条，阴性每格 2 条。
+原目标为每格达标（阳性每格 1 条、阴性每格 2 条）。两处调整后平衡已被打破：(1) 审计复核将 **V3-19（utf8proc）、V3-36（expat）两条由阴性改判为阳性**（判据为新增核心分支在当前 harness 下结构性不可达，详见各自 label.json / NOTES.md）；(2) **V3-18（libxml2）因同一改动命中多个标签、已移出 cases 至 extension/，不计入**。当前 cases 共 **47** 条、**阳 25 / 阴 22**。缺额 cell：`negative/explicit/mix`、`negative/silent/state`、`positive/silent/introduced/lifecycle`（后者因 V3-18 移出变为 have 0）；超额 cell：`positive/silent/introduced/configuration`、`positive/silent/introduced/state`（need 1 / have 2）。下表为当前实际分布。
 
 | 类型 | 阳-显式-本次 | 阳-显式-非本次 | 阳-隐式-本次 | 阳-隐式-非本次 | 阴-显式 | 阴-隐式 | 合计 |
 |---|---|---|---|---|---|---|---|
 | api | 1 | 1 | 1 | 1 | 2 | 2 | 8 |
-| configuration | 1 | 1 | 1 | 1 | 2 | 2 | 8 |
+| configuration | 1 | 1 | 2 | 1 | 2 | 2 | 9 |
 | input_format | 1 | 1 | 1 | 1 | 2 | 2 | 8 |
-| state | 1 | 1 | 1 | 1 | 2 | 2 | 8 |
-| lifecycle | 1 | 1 | 1 | 1 | 2 | 2 | 8 |
-| mix | 1 | 1 | 1 | 1 | 2 | 2 | 8 |
-| **合计** | 6 | 6 | 6 | 6 | 12 | 12 | **48** |
+| state | 1 | 1 | 2 | 1 | 2 | 1 | 8 |
+| lifecycle | 1 | 1 | 0 | 1 | 2 | 2 | 7 |
+| mix | 1 | 1 | 1 | 1 | 1 | 2 | 7 |
+| **合计** | 6 | 6 | 7 | 6 | 11 | 11 | **47** |
 
 | 维度 | 分布 |
 |---|---|
-| 标签 | 阳 24，阴 24 |
-| 可见性 | 显式 24，隐式 24 |
-| 阳性的引入方式 | 本次 12，非本次 12 |
-| ground truth | experiment 24（阴性实验结论），maintainer_fix 18，counterfactual_fix 5，coupled_commit 1 |
-| 变更来源 | real_commit 47，real_commit_lib_hunks_only 1（V3-06，耦合 commit 只保留库侧改动，harness 停在 M^1） |
-| 样本来源 | HarnessDegradation-v3 46，HarnessDegradation-MiniDataset-v5 2（V3-47、V3-48） |
-| 项目 | libyaml 3，zstd 3，cjson 2，cmark 2，expat 2，jansson 2，json-c 2，libspng 2，libxml2 2，lz4 2，nlohmann-json 2，pugixml 2，utf8proc 2，zlib 2，binutils-gas 1，c-ares 1，flac 1，fmt 1，jq 1，libcbor 1，libpng 1，libucl 1，mbedtls 1，md4c 1，miniz 1，nghttp2 1，pcre2 1，postgresql 1，tinyobjloader 1，tinyxml2 1，unbound 1，xz 1 |
+| 标签 | 阳 25，阴 22 |
+| 可见性 | 显式 23，隐式 24 |
+| 阳性的引入方式 | 本次 13，非本次 12 |
+| ground truth | experiment 24（含 V3-19 / V3-36 两条改判后的阳性，其余为阴性实验结论），maintainer_fix 18，counterfactual_fix 4，coupled_commit 1 |
+| 变更来源 | real_commit 46，real_commit_lib_hunks_only 1（V3-06，耦合 commit 只保留库侧改动，harness 停在 M^1） |
+| 样本来源 | HarnessDegradation-v3 45，HarnessDegradation-MiniDataset-v5 2（V3-47、V3-48） |
+| 项目 | libyaml 3，zstd 3，cjson 2，cmark 2，expat 2，jansson 2，json-c 2，libspng 2，lz4 2，nlohmann-json 2，pugixml 2，utf8proc 2，zlib 2，binutils-gas 1，c-ares 1，flac 1，fmt 1，jq 1，libcbor 1，libpng 1，libucl 1，libxml2 1，mbedtls 1，md4c 1，miniz 1，nghttp2 1，pcre2 1，postgresql 1，tinyobjloader 1，tinyxml2 1，unbound 1，xz 1 |
 
 ## 样本一览
 
@@ -100,8 +100,7 @@ verification/   实验记录和修复 diff
 | V3-15 | V3-15_zstd_824f75ea7c | 阳 | 隐式 | 本次 | input_format | counterfactual_fix | [824f75ea7c](https://github.com/facebook/zstd/commit/824f75ea7c48a2db26693699a2178ecea84dfb7a) (2017-09-28) |
 | V3-16 | V3-16_json-c_6eac6986c9 | 阳 | 隐式 | 本次 | state | counterfactual_fix | [6eac6986c9](https://github.com/json-c/json-c/commit/6eac6986c9a734b183e55a80e84fa67e58c637ff) (2020-06-27) |
 | V3-17 | V3-17_libpng_397c7eea38 | 阳 | 隐式 | 非本次 | lifecycle | maintainer_fix | [397c7eea38](https://github.com/pnggroup/libpng/commit/397c7eea385c22b6033e0310badfadbd9f578422) (2017-09-19) |
-| V3-18 | V3-18_libxml2_2829a21a95 | 阳 | 隐式 | 本次 | lifecycle | counterfactual_fix | [2829a21a95](https://github.com/GNOME/libxml2/commit/2829a21a956d2d11bb533aaa4a7298918580569d) (2023-12-21) |
-| V3-19 | V3-19_utf8proc_3522df61f0 | 阴 | 显式 | — | mix（api, input_format） | experiment | [3522df61f0](https://github.com/JuliaStrings/utf8proc/commit/3522df61f03ecb1e5787696c901b8bce23705855) (2026-10-12) |
+| V3-19 | V3-19_utf8proc_3522df61f0 | 阳 | 隐式 | 本次 | configuration | experiment | [3522df61f0](https://github.com/JuliaStrings/utf8proc/commit/3522df61f03ecb1e5787696c901b8bce23705855) (2026-10-12) |
 | V3-20 | V3-20_pugixml_71418cc5c9 | 阴 | 显式 | — | api | experiment | [71418cc5c9](https://github.com/zeux/pugixml/commit/71418cc5c971346e009e2d76084cb569ced3add9) (2026-06-13) |
 | V3-21 | V3-21_jansson_fa27c14fea | 阴 | 显式 | — | api | experiment | [fa27c14fea](https://github.com/akheron/jansson/commit/fa27c14fea399c3bfdef663d1d4c3e2300b15bdb) (2026-06-30) |
 | V3-22 | V3-22_cjson_542fb0eadd | 阴 | 显式 | — | lifecycle | experiment | [542fb0eadd](https://github.com/DaveGamble/cJSON/commit/542fb0eadd3db62630c1eb958e685f1d8e30694e) (2024-05-13) |
@@ -118,7 +117,7 @@ verification/   实验记录和修复 diff
 | V3-33 | V3-33_zstd_26486db9ab | 阴 | 隐式 | — | configuration | experiment | [26486db9ab](https://github.com/facebook/zstd/commit/26486db9ab20fdd8b8c77cdbafd46a338a3e1199) (2021-10-08) |
 | V3-34 | V3-34_tinyobjloader_7b3ba0be71 | 阴 | 隐式 | — | input_format | experiment | [7b3ba0be71](https://github.com/tinyobjloader/tinyobjloader/commit/7b3ba0be7146b0414463203c31bdf6a9376accb2) (2024-01-27) |
 | V3-35 | V3-35_libspng_e68ba5df57 | 阴 | 隐式 | — | input_format | experiment | [e68ba5df57](https://github.com/randy408/libspng/commit/e68ba5df571726bf001d9ea150980463ea395a75) (2023-04-28) |
-| V3-36 | V3-36_expat_34b598c5f5 | 阴 | 隐式 | — | state | experiment | [34b598c5f5](https://github.com/libexpat/libexpat/commit/34b598c5f594b015c513c73f06e7ced3323edbf1) (2024-01-30) |
+| V3-36 | V3-36_expat_34b598c5f5 | 阳 | 隐式 | 本次 | state | experiment | [34b598c5f5](https://github.com/libexpat/libexpat/commit/34b598c5f594b015c513c73f06e7ced3323edbf1) (2024-01-30) |
 | V3-37 | V3-37_jansson_c52e770a3f | 阴 | 隐式 | — | lifecycle | experiment | [c52e770a3f](https://github.com/akheron/jansson/commit/c52e770a3f153701b0b41f9d76bd478a771f23ac) (2026-06-13) |
 | V3-38 | V3-38_pugixml_a3fad540a7 | 阴 | 隐式 | — | mix（configuration, lifecycle） | experiment | [a3fad540a7](https://github.com/zeux/pugixml/commit/a3fad540a70bbba9349e8361aff8bff4dfdf7e67) (2020-09-10) |
 | V3-39 | V3-39_cjson_5cc0e39f42 | 阴 | 隐式 | — | lifecycle | experiment | [5cc0e39f42](https://github.com/DaveGamble/cJSON/commit/5cc0e39f42dfe28cb8541f95fa2c513f0d550210) (2026-02-25) |
@@ -134,10 +133,11 @@ verification/   实验记录和修复 diff
 
 ## 扩展样本
 
-`extension/` 下另有 4 个目录，都不计入上面的 48 条和分布：
+`extension/` 下另有 5 个目录，都不计入上面的 47 条和分布：
 
 - **扩展样本** 2 条（V3-13_fmt、V3-49_zstd）：额外收集、不进入主集的样本。
 - **被替换下来的旧样本** 2 条（V3-12_inih、V3-33_zlib）：原来的 V3-12、V3-33，2026-11-09 分别被 nlohmann-json、zstd 的新样本替换后移到这里，目录名加了后缀标明原因（`-CompileError`：旧 inih 样本编译失败；`-HarnessBroken`：旧 zlib 样本 harness 失效）。
+- **因多标签移出的样本** 1 条（V3-18_libxml2）：同一改动命中多个标签轴（multi-label），2026-11-24 移出 `cases/`，最终标签尚未定稿。
 
 编号 V3-12、V3-13、V3-33 都同时用于 `extension/` 和 `cases/`（如 V3-13 用于 fmt（这里）和 flac（`cases/`），V3-12 用于旧 inih（这里）和 nlohmann-json（`cases/`）），需要用目录名区分。
 
@@ -147,6 +147,7 @@ verification/   实验记录和修复 diff
 | V3-49 | V3-49_zstd_9c3265a53f | 阳 | 显式 | 本次 | mix（api, state） | coupled_commit | [9c3265a53f](https://github.com/facebook/zstd/commit/9c3265a53f0431d388b00d420d7ee7418207e174) (2018-12-10) | 扩展样本 |
 | V3-12 | V3-12_inih_498f34b786-CompileError | 阳 | 隐式 | 非本次 | configuration | counterfactual_fix | [498f34b786](https://github.com/benhoyt/inih/commit/498f34b78610cf9e42197d22730c91f942431ea4) (2025-07-10) | 旧样本，被 nlohmann-json 替换（编译失败） |
 | V3-33 | V3-33_zlib_fd366384cf-HarnessBroken | 阴 | 隐式 | — | configuration | experiment | [fd366384cf](https://github.com/madler/zlib/commit/fd366384cf324d750596feb03be44ddf4d1e6acd) (2026-01-05) | 旧样本，被 zstd 替换（harness 失效） |
+| V3-18 | V3-18_libxml2_2829a21a95 | 阳 | 隐式 | 本次 | lifecycle | counterfactual_fix | [2829a21a95](https://github.com/GNOME/libxml2/commit/2829a21a956d2d11bb533aaa4a7298918580569d) (2023-12-21) | 因多标签移出 cases（标签未定稿） |
 
 ## 更多信息
 
