@@ -38,7 +38,7 @@
 | id | type | project | M | H | source files | 复验层级 |
 |---|---|---|---|---|---:|---|
 | SN-03 | `api` | spdlog | `147bf04d08` | `016072db68` | 127 | A (gcov) |
-| SN-20 | `configuration` | nlohmann-json | `89c98dfc20` | — | 944 | B (source-level) |
+| SN-20 | `configuration` | libass | `4df64d060a` | — | 126 | B (source-level) |
 | SN-21 | `input_format` | opus | `5809b1a9a2` | `518aaf109a` | 723 | B (source-level) |
 | SN-22 | `state` | json-c | `7662139501` | — | 205 | B (source-level) |
 | SN-23 | `lifecycle` | cairo | `4c1987b0f0` | — | 4924 | B (source-level) |
@@ -70,15 +70,14 @@
 ## 完整性与去重
 
 - `input/source/` 均为提交 M 时刻的完整源码树（`verification/source_blobs.json` 覆盖全部文件；`meta.source_file_count` 与之一致）。已用上游 M 的 git tree 逐文件核对：24 条的文件集合与 blob 内容（按 CRLF/LF 归一化）全部一致。仅有以下平台性物化差异：符号链接被展开为目标文件内容（SN-14 `spm-headers/*.h`、SN-18 `README`），SN-14 的子模块 `ggml/src/kompute` 保留 `.gitmodules` 与 gitlink 指针但未展开子模块内容。
-- `input/harness/oss-fuzz/` 均为 H^1（或标注的 harness 修订）的完整 OSS-Fuzz 项目目录，已与 `projects/<name>` 在声明的 `oss_rev` 上逐文件核对一致（SN-22 json-c 按 `156f862e59`、SN-23 cairo 按 `bd4572dda9`）；对于 fuzzer 位于上游仓库的项目（nlohmann-json、opus、json-c、libspng），已把对应 in-tree fuzzer 一并放入 `input/harness/oss-fuzz/intree/` 并在 NOTES 中说明。
+- `input/harness/oss-fuzz/` 均为 H^1（或标注的 harness 修订）的完整 OSS-Fuzz 项目目录，已与 `projects/<name>` 在声明的 `oss_rev` 上逐文件核对一致（SN-22 json-c 按 `156f862e59`、SN-23 cairo 按 `bd4572dda9`）；对于 fuzzer 位于上游仓库的项目（libass、opus、json-c、libspng），已把对应 in-tree fuzzer 一并放入 `input/harness/oss-fuzz/intree/` 并在 NOTES 中说明。
 - `input/change.diff` 均为 `git diff --full-index M^1 M`；新旧两侧 blob 哈希已分别对上游 M/M^1 全量核对（SN-11 已改用真实第一父提交重新生成）。
 - 与 HarnessSilenceNeed 各分支（Dataset-v9/v10/wz/wsy/hhy）比对：没有相同 M、没有相同 H、没有相同 patch_id。
-- 项目层面 nlohmann-json、libspng 与 v9 同项目，json-c 与 v9/v10 同项目（v10 亦有一条 json-c state，但 M/patch_id 不同），但 M/H/patch_id 均不同；cairo 仅在本数据集出现（SN-12/SN-23 不同 M）；其余项目未在之前数据集中出现。
+- 项目层面：libspng 与 v9 同项目，json-c 与 v9/v10 同项目（v10 亦有一条 json-c state，但 M/patch_id 不同），但 M/H/patch_id 均不同；cairo 仅在本数据集出现（SN-12/SN-23 不同 M）；其余项目（含新替换的 libass）未在之前数据集中出现。
 
 ## 已知限制（如实说明）
 
 - SN-16（jbig2dec / explicit / introduced / input_format）的 introduced 归因基于 M 对 Memento 分配跟踪的整体重写；H 侧（缺少 jbig2_ctx_new 判空）是确凿的。若要求“引入提交”必须是单点 API 变更，这条应在后续轮次替换。
 - SN-17（nginx / explicit / introduced / state）与 SN-18（libusb / explicit / introduced / lifecycle）依据 M 的状态/布局变更与 H 的适配 diff 做 source-level 归因，未做全量 nginx/libusb 构建。
-- SN-20/21/22/23/24 的 silent 缺口是结构性的（新选项/新格式/新状态/reset/销毁清理路径没有调用点），gap 行号是代码锚点，不是 libFuzzer 长时间运行的命中统计。其中 SN-22（json-c `high_surrogate` reset）与 SN-23（cairo 销毁期字体选项清理）为 `counterfactual_fix`（无真实 OSS-Fuzz H），证据为 source-level。
-- SN-02 的 `gap.lines` 采用区间写法（`文件:起-止`），其余样本为逐行 `文件:行号`；下游解析需同时兼容两种。
+- SN-20/21/22/23/24 的 silent 缺口是结构性的（新选项/新格式/新状态/reset/销毁清理路径没有调用点），gap 行号是代码锚点，不是 libFuzzer 长时间运行的命中统计。其中 SN-20（libass `ASS_OVERRIDE_BIT_BLUR` 覆盖位）、SN-22（json-c `high_surrogate` reset）与 SN-23（cairo 销毁期字体选项清理）为 `counterfactual_fix`（无真实 OSS-Fuzz H），证据为 source-level。
 
