@@ -1,0 +1,28 @@
+IF(PNG_FOUND)
+IF(NOT MINGW)
+LIST(APPEND TESTS_FILES
+	png_im2im
+	png_conformance
+	png_null
+	png_resolution
+	png_write_options
+	bug00011
+	bug00033
+	bug00088
+	bug00193
+	bug00338
+	bug00381_1
+	bug00931
+	bug00086
+)
+
+ENDIF()
+
+IF(ENABLE_GD_FORMATS)
+LIST(APPEND TESTS_FILES
+	bug00381_2
+)
+ENDIF(ENABLE_GD_FORMATS)
+ENDIF(PNG_FOUND)
+
+ADD_GD_TESTS()

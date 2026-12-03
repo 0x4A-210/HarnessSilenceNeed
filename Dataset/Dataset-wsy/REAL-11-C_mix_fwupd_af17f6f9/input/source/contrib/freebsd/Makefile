@@ -1,0 +1,42 @@
+# Created by: Norbert Kamiński <norbert.kaminski@3mdeb.com>
+# $FreeBSD$
+
+PORTNAME=	fwupd
+DISTVERSION=
+GH_TAGNAME=
+CATEGORIES=	sysutils
+
+MAINTAINER=	norbert.kaminski@3mdeb.com
+COMMENT=	Update firmware automatically, safely, and reliably
+
+LICENSE=	LGPL21
+
+BUILD_DEPENDS=	gi-docgen:textproc/gi-docgen \
+		help2man:misc/help2man \
+		${LOCALBASE}/libexec/fwupd/efi/fwupdx64.efi:sysutils/fwupd-efi \
+		${PYTHON_PKGNAMEPREFIX}gobject3>0:devel/py-gobject3@${PY_FLAVOR}
+LIB_DEPENDS=	libcurl.so:ftp/curl \
+		libefiboot.so:devel/libefiboot \
+		libgnutls.so:security/gnutls \
+		libusb.so:devel/libusb \
+		libxmlb.so:textproc/libxmlb \
+		libefiboot.so:devel/gnu-efi
+
+RUN_DEPENDS=	${LOCALBASE}/libexec/fwupd/efi/fwupdx64.efi:sysutils/fwupd-efi
+
+USES=		gnome meson pkgconfig python:3.8+ shebangfix sqlite
+USE_GITHUB=	yes
+USE_GNOME=	glib20 introspection:build
+GH_ACCOUNT=
+INSTALLS_ICONS=	yes
+USE_LDCONFIG=	yes
+
+SHEBANG_GLOB=	*.py
+
+MESON_ARGS=	-Dpolkit=disabled \
+		-Dsystemd=disabled \
+		-Dtests=false \
+		-Ddocs=enabled \
+		-Db_lundef=false
+
+.include <bsd.port.mk>

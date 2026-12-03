@@ -1,0 +1,68 @@
+commit ecd7dc0ae23af08627439b17481b13a8a3ebc071
+Author: Arthur Chan <arthur.chan@adalogics.com>
+Date:   Tue Sep 22 18:09:54 2026 +0100
+
+    git: Fix build (#16163)
+    
+    Git is in the middle of migrating to Rust. It currently compiles two
+    main static libraries, libgit.a and libgitcore.a. The two reference each
+    other, but the latter is only built when Rust is enabled. This migration
+    broke the current OSS-Fuzz build, because libgitcore.a was missing when
+    the fuzzers were linked. This PR fixes that by building the project on
+    the Rust base image and including both static libraries, so the OSS-Fuzz
+    build for git succeeds again.
+    
+    ---------
+    
+    Signed-off-by: Arthur Chan <arthur.chan@adalogics.com>
+
+diff --git a/projects/git/Dockerfile b/projects/git/Dockerfile
+index afd6b724..ef4acf28 100644
+--- a/projects/git/Dockerfile
++++ b/projects/git/Dockerfile
+@@ -14,7 +14,7 @@
+ #
+ ################################################################################
+ 
+-FROM gcr.io/oss-fuzz-base/base-builder
++FROM gcr.io/oss-fuzz-base/base-builder-rust
+ RUN apt-get update && \
+     apt-get install --no-install-recommends -y \
+         cvs cvsps gettext libcgi-pm-perl libcurl4-gnutls-dev \
+diff --git a/projects/git/build.sh b/projects/git/build.sh
+index d7f8001a..90941f3d 100755
+--- a/projects/git/build.sh
++++ b/projects/git/build.sh
+@@ -37,11 +37,20 @@ else
+   FUZZING_ENGINE_FLAGS="$LIB_FUZZING_ENGINE"
+ fi
+ 
++# Add the rust library to the build as git is migrating to rust
++RUST_LIB="$(make -s --no-print-directory \
++  --eval='print-rust-lib: ; @echo $(RUST_LIB)' print-rust-lib)"
++if [ -z "$RUST_LIB" ]; then
++  echo "ERROR: could not determine RUST_LIB from the git Makefile" >&2
++  exit 1
++fi
++echo "Linking Rust library: $RUST_LIB"
++
+ # build fuzzers
+ make -j$(nproc) CC=$CC CXX=$CXX CFLAGS="$CFLAGS" \
+   FUZZ_CXXFLAGS="$CXXFLAGS" \
+   LIB_FUZZING_ENGINE="$FUZZING_ENGINE_FLAGS" \
+-  GITLIBS=libgit.a fuzz-all
++  GITLIBS="libgit.a $RUST_LIB" fuzz-all
+ 
+ FUZZERS=""
+ FUZZERS="$FUZZERS fuzz-commit-graph"
+diff --git a/projects/git/project.yaml b/projects/git/project.yaml
+index ffeeaaf0..3828bfc7 100644
+--- a/projects/git/project.yaml
++++ b/projects/git/project.yaml
+@@ -1,5 +1,5 @@
+ homepage: "https://git-scm.com"
+-language: c++
++language: rust
+ primary_contact: "steadmon@google.com"
+ auto_ccs:
+   - "git-fuzz-reports@google.com"
