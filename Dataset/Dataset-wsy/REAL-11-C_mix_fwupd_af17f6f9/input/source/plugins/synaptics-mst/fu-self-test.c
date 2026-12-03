@@ -1,0 +1,197 @@
+/*
+ * Copyright 2017 Mario Limonciello <mario.limonciello@dell.com>
+ *
+ * SPDX-License-Identifier: LGPL-2.1-or-later
+ */
+
+#include "config.h"
+
+#include <glib/gstdio.h>
+#include <stdlib.h>
+
+#include "fu-context-private.h"
+#include "fu-plugin-private.h"
+#include "fu-synaptics-mst-device.h"
+#include "fu-synaptics-mst-firmware.h"
+#include "fu-synaptics-mst-plugin.h"
+
+#define FU_SYNAPTICS_MST_IEEE_OUI 0x90CC24
+
+static void
+fu_test_plugin_device_added_cb(FuPlugin *plugin, FuDevice *device, gpointer user_data)
+{
+	GPtrArray **devices = (GPtrArray **)user_data;
+	g_ptr_array_add(*devices, g_object_ref(device));
+}
+
+static void
+fu_test_add_fake_devices_from_dir(FuPlugin *plugin, const gchar *path)
+{
+	FuContext *ctx = fu_plugin_get_context(plugin);
+	const gchar *basename;
+	gboolean ret;
+	g_autoptr(FuProgress) progress = fu_progress_new(G_STRLOC);
+	g_autoptr(GError) error = NULL;
+	g_autoptr(GDir) dir = g_dir_open(path, 0, &error);
+	g_assert_no_error(error);
+	g_assert_nonnull(dir);
+
+	fu_context_add_flag(ctx, FU_CONTEXT_FLAG_NO_CACHE);
+	ret = fu_context_load(ctx, progress, FU_CONTEXT_LOAD_FLAG_NONE, &error);
+	g_assert_no_error(error);
+	g_assert_true(ret);
+
+	while ((basename = g_dir_read_name(dir)) != NULL) {
+		g_autofree gchar *fn = g_build_filename(path, basename, NULL);
+		g_autoptr(FuDeviceLocker) locker = NULL;
+		g_autoptr(FuSynapticsMstDevice) dev = NULL;
+		g_autoptr(GError) error_local = NULL;
+
+		if (!g_str_has_prefix(basename, "drm_dp_aux"))
+			continue;
+		dev = g_object_new(FU_TYPE_SYNAPTICS_MST_DEVICE,
+				   "context",
+				   ctx,
+				   "physical-id",
+				   "PCI_SLOT_NAME=0000:3e:00.0",
+				   "logical-id",
+				   basename,
+				   "subsystem",
+				   "drm_dp_aux_dev",
+				   "device-file",
+				   fn,
+				   "dpcd-ieee-oui",
+				   FU_SYNAPTICS_MST_IEEE_OUI,
+				   NULL);
+		fu_device_add_private_flag(FU_DEVICE(dev),
+					   FU_SYNAPTICS_MST_DEVICE_FLAG_IS_SOMEWHAT_EMULATED);
+		g_debug("creating drm_dp_aux_dev object backed by %s", fn);
+		locker = fu_device_locker_new(FU_DEVICE(dev), &error_local);
+		if (locker == NULL) {
+			g_debug("%s", error_local->message);
+			continue;
+		}
+		fu_plugin_add_device(plugin, FU_DEVICE(dev));
+	}
+}
+
+/* test with no Synaptics MST devices */
+static void
+fu_plugin_synaptics_mst_none_func(void)
+{
+	gboolean ret;
+	g_autoptr(FuContext) ctx = fu_context_new();
+	g_autoptr(FuPlugin) plugin = NULL;
+	g_autoptr(FuProgress) progress = fu_progress_new(G_STRLOC);
+	g_autoptr(GError) error = NULL;
+	g_autoptr(GPtrArray) devices =
+	    g_ptr_array_new_with_free_func((GDestroyNotify)g_object_unref);
+	g_autofree gchar *filename = NULL;
+
+	/* set up test harness */
+	fu_context_set_path(ctx, FU_PATH_KIND_DATADIR_QUIRKS, g_test_get_dir(G_TEST_DIST));
+	fu_context_add_flag(ctx, FU_CONTEXT_FLAG_NO_CACHE);
+	ret = fu_context_load(ctx, progress, FU_CONTEXT_LOAD_FLAG_NONE, &error);
+	g_assert_no_error(error);
+	g_assert_true(ret);
+
+	plugin = fu_plugin_new_from_gtype(fu_synaptics_mst_plugin_get_type(), ctx);
+	g_signal_connect(FU_PLUGIN(plugin),
+			 "device-added",
+			 G_CALLBACK(fu_test_plugin_device_added_cb),
+			 &devices);
+	ret = fu_plugin_runner_startup(plugin, progress, &error);
+	if (!ret && g_error_matches(error, FWUPD_ERROR, FWUPD_ERROR_NOT_SUPPORTED)) {
+		g_test_skip("Skipping tests due to unsupported configuration");
+		return;
+	}
+	g_assert_no_error(error);
+	g_assert_true(ret);
+
+	filename = g_test_build_filename(G_TEST_DIST, "tests", "no_devices", NULL);
+	if (!g_file_test(filename, G_FILE_TEST_EXISTS)) {
+		g_test_skip("Missing no_devices");
+		return;
+	}
+	fu_test_add_fake_devices_from_dir(plugin, filename);
+	g_assert_cmpint(devices->len, ==, 0);
+}
+
+/* emulate adding/removing a Dell TB16 dock */
+static void
+fu_plugin_synaptics_mst_tb16_func(void)
+{
+	gboolean ret;
+	g_autofree gchar *testdatadir = NULL;
+	g_autoptr(FuContext) ctx = fu_context_new();
+	g_autoptr(FuProgress) progress = fu_progress_new(G_STRLOC);
+	g_autoptr(FuPlugin) plugin = NULL;
+	g_autoptr(GError) error = NULL;
+	g_autoptr(GPtrArray) devices =
+	    g_ptr_array_new_with_free_func((GDestroyNotify)g_object_unref);
+	g_autofree gchar *filename = NULL;
+
+	/* set up test harness */
+	testdatadir = g_test_build_filename(G_TEST_DIST, "tests", NULL);
+	fu_context_set_path(ctx, FU_PATH_KIND_DATADIR_QUIRKS, testdatadir);
+	fu_context_add_flag(ctx, FU_CONTEXT_FLAG_NO_CACHE);
+	ret = fu_context_load(ctx, progress, FU_CONTEXT_LOAD_FLAG_NONE, &error);
+	g_assert_no_error(error);
+	g_assert_true(ret);
+
+	plugin = fu_plugin_new_from_gtype(fu_synaptics_mst_plugin_get_type(), ctx);
+	g_signal_connect(FU_PLUGIN(plugin),
+			 "device-added",
+			 G_CALLBACK(fu_test_plugin_device_added_cb),
+			 &devices);
+
+	ret = fu_plugin_runner_startup(plugin, progress, &error);
+	if (!ret && g_error_matches(error, FWUPD_ERROR, FWUPD_ERROR_NOT_SUPPORTED)) {
+		g_test_skip("Skipping tests due to unsupported configuration");
+		return;
+	}
+	g_assert_no_error(error);
+	g_assert_true(ret);
+
+	filename = g_test_build_filename(G_TEST_DIST, "tests", "tb16_dock", NULL);
+	if (!g_file_test(filename, G_FILE_TEST_EXISTS)) {
+		g_test_skip("Missing tb16_dock");
+		return;
+	}
+	fu_test_add_fake_devices_from_dir(plugin, filename);
+	for (guint i = 0; i < devices->len; i++) {
+		FuDevice *device = g_ptr_array_index(devices, i);
+		g_autofree gchar *tmp = fu_device_to_string(device);
+		g_debug("%s", tmp);
+	}
+	g_assert_cmpint(devices->len, ==, 2);
+}
+
+static void
+fu_synaptics_mst_firmware_json_func(void)
+{
+	gboolean ret;
+	g_autofree gchar *filename = NULL;
+	g_autoptr(GError) error = NULL;
+
+	filename = g_test_build_filename(G_TEST_DIST, "tests", "synaptics-mst.builder.json", NULL);
+	ret = fu_firmware_roundtrip_from_filename(filename,
+						  "67b8fc4661f7585a8cd6c46ef6088293d4399135",
+						  FU_FIRMWARE_BUILDER_FLAG_NO_WRITE,
+						  &error);
+	g_assert_no_error(error);
+	g_assert_true(ret);
+}
+
+int
+main(int argc, char **argv)
+{
+	(void)g_setenv("G_TEST_SRCDIR", SRCDIR, FALSE);
+	g_test_init(&argc, &argv, NULL);
+	g_type_ensure(FU_TYPE_SYNAPTICS_MST_FIRMWARE);
+	g_test_add_func("/fwupd/plugin/synaptics_mst/none", fu_plugin_synaptics_mst_none_func);
+	g_test_add_func("/fwupd/plugin/synaptics_mst/tb16", fu_plugin_synaptics_mst_tb16_func);
+	g_test_add_func("/fwupd/plugin/synaptics_mst/firmware/json",
+			fu_synaptics_mst_firmware_json_func);
+	return g_test_run();
+}

@@ -1,0 +1,898 @@
+/*
+ * Copyright 2021 Ricardo Cañuelo <ricardo.canuelo@collabora.com>
+ * Copyright 2024 Denis Pynkin <denis.pynkin@collabora.com>
+ *
+ * SPDX-License-Identifier: LGPL-2.1-or-later
+ */
+
+#define G_LOG_DOMAIN "FuBluezDevice"
+
+#include "config.h"
+
+#include <gio/gunixfdlist.h>
+#include <string.h>
+
+#include "fu-bluetooth-proxy.h"
+#include "fu-bluez-device.h"
+#include "fu-dump.h"
+#include "fu-firmware-common.h"
+
+#define DEFAULT_PROXY_TIMEOUT 5000
+
+/**
+ * FuBluezDevice:
+ *
+ * A BlueZ Bluetooth device.
+ *
+ * See also: [class@FuDevice]
+ */
+
+struct _FuBluezDevice {
+	FuBluetoothProxy parent_instance;
+	GDBusObjectManager *object_manager;
+	GDBusProxy *proxy;
+	GPtrArray *uuids; /* element-type FuBluezDeviceUuidItem */
+};
+
+typedef struct {
+	gchar *uuid;
+	gchar *path;
+	gulong signal_id;
+	GDBusProxy *proxy;
+} FuBluezDeviceUuidItem;
+
+enum { PROP_0, PROP_OBJECT_MANAGER, PROP_PROXY, PROP_LAST };
+
+G_DEFINE_TYPE(FuBluezDevice, fu_bluez_device, FU_TYPE_BLUETOOTH_PROXY)
+
+static void
+fu_bluez_device_uuid_item_free(FuBluezDeviceUuidItem *item)
+{
+	if (item->proxy != NULL) {
+		if (item->signal_id > 0)
+			g_signal_handler_disconnect(item->proxy, item->signal_id);
+		g_object_unref(item->proxy);
+	}
+	g_free(item->uuid);
+	g_free(item->path);
+	g_free(item);
+}
+
+static FuBluezDeviceUuidItem *
+fu_bluez_device_get_uuid_item(FuBluezDevice *self, const gchar *uuid, GError **error)
+{
+	for (guint i = 0; i < self->uuids->len; i++) {
+		FuBluezDeviceUuidItem *item = g_ptr_array_index(self->uuids, i);
+		if (g_strcmp0(item->uuid, uuid) == 0)
+			return item;
+	}
+	g_set_error(error, FWUPD_ERROR, FWUPD_ERROR_NOT_SUPPORTED, "UUID %s not supported", uuid);
+	return NULL;
+}
+
+static void
+fu_bluez_device_signal_cb(GDBusProxy *proxy,
+			  GVariant *changed_properties,
+			  GStrv invalidated_properties,
+			  FuBluezDevice *self)
+{
+	FuDevice *parent;
+
+	parent = fu_device_get_parent(FU_DEVICE(self), NULL);
+	if (parent == NULL)
+		return;
+	for (guint i = 0; i < self->uuids->len; i++) {
+		FuBluezDeviceUuidItem *item = g_ptr_array_index(self->uuids, i);
+		if (g_strcmp0(item->path, g_dbus_proxy_get_object_path(proxy)) == 0)
+			fu_bluetooth_device_emit_changed(FU_BLUETOOTH_DEVICE(parent), item->uuid);
+	}
+}
+
+/*
+ * Builds the GDBusProxy of the BlueZ object identified by a UUID
+ * string. If the object doesn't have a dedicated proxy yet, this
+ * creates it and saves it in the FuBluezDeviceUuidItem object.
+ *
+ * NOTE: Currently limited to GATT characteristics.
+ */
+static gboolean
+fu_bluez_device_ensure_uuid_item_proxy(FuBluezDevice *self,
+				       FuBluezDeviceUuidItem *item,
+				       GError **error)
+{
+	if (item->proxy != NULL)
+		return TRUE;
+	item->proxy = g_dbus_proxy_new_for_bus_sync(G_BUS_TYPE_SYSTEM,
+						    G_DBUS_PROXY_FLAGS_NONE,
+						    NULL,
+						    "org.bluez",
+						    item->path,
+						    "org.bluez.GattCharacteristic1",
+						    NULL,
+						    error);
+	if (item->proxy == NULL) {
+		g_prefix_error_literal(error, "Failed to create GDBusProxy for item: ");
+		return FALSE;
+	}
+	g_dbus_proxy_set_default_timeout(item->proxy, DEFAULT_PROXY_TIMEOUT);
+	item->signal_id = g_signal_connect(G_DBUS_PROXY(item->proxy),
+					   "g-properties-changed",
+					   G_CALLBACK(fu_bluez_device_signal_cb),
+					   self);
+	if (item->signal_id <= 0) {
+		g_set_error(error,
+			    FWUPD_ERROR,
+			    FWUPD_ERROR_NOT_SUPPORTED,
+			    "cannot connect to signal of UUID %s",
+			    item->uuid);
+		return FALSE;
+	}
+	return TRUE;
+}
+
+static void
+fu_bluez_device_add_uuid_path(FuBluezDevice *self, const gchar *uuid, const gchar *path)
+{
+	FuBluezDeviceUuidItem *item;
+	g_return_if_fail(FU_IS_BLUEZ_DEVICE(self));
+	g_return_if_fail(uuid != NULL);
+	g_return_if_fail(path != NULL);
+
+	item = g_new0(FuBluezDeviceUuidItem, 1);
+	item->uuid = g_strdup(uuid);
+	item->path = g_strdup(path);
+	g_ptr_array_add(self->uuids, item);
+}
+
+static void
+fu_bluez_device_to_string(FuDevice *device, guint idt, GString *str)
+{
+	FuBluezDevice *self = FU_BLUEZ_DEVICE(device);
+
+	for (guint i = 0; i < self->uuids->len; i++) {
+		FuBluezDeviceUuidItem *item = g_ptr_array_index(self->uuids, i);
+		fwupd_codec_string_append(str, idt + 1, item->uuid, item->path);
+	}
+}
+
+/*
+ * Returns the value of a property of an object specified by its path as
+ * a GVariant, or NULL if the property wasn't found.
+ */
+static GVariant *
+fu_bluez_device_get_ble_property(const gchar *obj_path,
+				 const gchar *iface,
+				 const gchar *prop_name,
+				 GError **error)
+{
+	g_autoptr(GDBusProxy) proxy = NULL;
+	g_autoptr(GVariant) val = NULL;
+
+	proxy = g_dbus_proxy_new_for_bus_sync(G_BUS_TYPE_SYSTEM,
+					      G_DBUS_PROXY_FLAGS_NONE,
+					      NULL,
+					      "org.bluez",
+					      obj_path,
+					      iface,
+					      NULL,
+					      error);
+	if (proxy == NULL) {
+		g_prefix_error(error, "failed to connect to %s: ", iface);
+		return NULL;
+	}
+	g_dbus_proxy_set_default_timeout(proxy, DEFAULT_PROXY_TIMEOUT);
+	val = g_dbus_proxy_get_cached_property(proxy, prop_name);
+	if (val == NULL) {
+		g_set_error(error,
+			    FWUPD_ERROR,
+			    FWUPD_ERROR_NOT_SUPPORTED,
+			    "property %s not found in %s",
+			    prop_name,
+			    obj_path);
+		return NULL;
+	}
+
+	return g_steal_pointer(&val);
+}
+
+/*
+ * Returns the value of the string property of an object specified by
+ * its path, or NULL if the property wasn't found.
+ *
+ * The returned string must be freed using g_free().
+ */
+static gchar *
+fu_bluez_device_get_ble_string_property(const gchar *obj_path,
+					const gchar *iface,
+					const gchar *prop_name,
+					GError **error)
+{
+	g_autoptr(GVariant) val = NULL;
+	val = fu_bluez_device_get_ble_property(obj_path, iface, prop_name, error);
+	if (val == NULL)
+		return NULL;
+	return g_variant_dup_string(val, NULL);
+}
+
+static gchar *
+fu_bluez_device_get_interface_uuid(FuBluezDevice *self,
+				   GDBusObject *obj,
+				   const gchar *obj_path,
+				   const gchar *iface_name,
+				   GError **error)
+{
+	g_autofree gchar *obj_uuid = NULL;
+	g_autoptr(GDBusInterface) iface = NULL;
+
+	iface = g_dbus_object_get_interface(obj, iface_name);
+	if (iface == NULL) {
+		g_set_error(error,
+			    FWUPD_ERROR,
+			    FWUPD_ERROR_NOT_SUPPORTED,
+			    "no %s interface",
+			    iface_name);
+		return NULL;
+	}
+	obj_uuid = fu_bluez_device_get_ble_string_property(obj_path, iface_name, "UUID", error);
+	if (obj_uuid == NULL) {
+		g_prefix_error(error, "failed to get %s property: ", iface_name);
+		return NULL;
+	}
+
+	/* success */
+	return g_steal_pointer(&obj_uuid);
+}
+
+/*
+ * Populates the {item : object_path} entry of a device for its
+ * characteristic.
+ */
+static gboolean
+fu_bluez_device_add_characteristic_uuid(FuBluezDevice *self,
+					GDBusObject *obj,
+					const gchar *obj_path,
+					const gchar *iface_name,
+					GError **error)
+{
+	g_autofree gchar *obj_uuid = NULL;
+
+	obj_uuid = fu_bluez_device_get_interface_uuid(self, obj, obj_path, iface_name, error);
+	if (obj_uuid == NULL)
+		return FALSE;
+	fu_bluez_device_add_uuid_path(self, obj_uuid, obj_path);
+	return TRUE;
+}
+
+static gboolean
+fu_bluez_device_add_instance_by_service_uuid(FuBluezDevice *self,
+					     GDBusObject *obj,
+					     const gchar *obj_path,
+					     const gchar *iface_name,
+					     GError **error)
+{
+	FuDevice *parent;
+	g_autofree gchar *obj_uuid = NULL;
+
+	/* register device by service UUID */
+	obj_uuid = fu_bluez_device_get_interface_uuid(self, obj, obj_path, iface_name, error);
+	if (obj_uuid == NULL)
+		return FALSE;
+	parent = fu_device_get_parent(FU_DEVICE(self), error);
+	if (parent == NULL)
+		return FALSE;
+	fu_device_add_instance_str(parent, "\\GATT", obj_uuid);
+	if (!fu_device_build_instance_id_full(parent,
+					      FU_DEVICE_INSTANCE_FLAG_QUIRKS,
+					      error,
+					      "BLUETOOTH",
+					      "GATT",
+					      NULL)) {
+		g_prefix_error(error, "failed to register %s service: ", obj_uuid);
+		return FALSE;
+	}
+
+	/* success */
+	return TRUE;
+}
+
+static gboolean
+fu_bluez_device_read_battery_interface(FuBluezDevice *self,
+				       GDBusObject *obj,
+				       const gchar *obj_path,
+				       const gchar *iface_name,
+				       GError **error)
+{
+	FuDevice *parent;
+	guint8 percentage = FWUPD_BATTERY_LEVEL_INVALID;
+	g_autoptr(GDBusInterface) iface = NULL;
+	g_autoptr(GError) error_local = NULL;
+	g_autoptr(GVariant) obj_percentage = NULL;
+
+	parent = fu_device_get_parent(FU_DEVICE(self), error);
+	if (parent == NULL)
+		return FALSE;
+	iface = g_dbus_object_get_interface(obj, iface_name);
+	if (iface == NULL) {
+		g_set_error(error,
+			    FWUPD_ERROR,
+			    FWUPD_ERROR_NOT_SUPPORTED,
+			    "no %s interface",
+			    iface_name);
+		return FALSE;
+	}
+
+	/* sometimes battery service announced but has no value, no error in that case */
+	obj_percentage =
+	    fu_bluez_device_get_ble_property(obj_path, iface_name, "Percentage", &error_local);
+	if (obj_percentage == NULL) {
+		g_debug("failed to get battery percentage from org.bluez.Battery1: %s",
+			error_local->message);
+		/* return TRUE since that situation should not affect to further interaction */
+		return TRUE;
+	}
+
+	percentage = g_variant_get_byte(obj_percentage);
+	fu_device_set_battery_level(parent, percentage);
+
+	/* success */
+	return TRUE;
+}
+
+/*
+ * Populates the {item : object_path} entries of a device for all its
+ * characteristics.
+ */
+static gboolean
+fu_bluez_device_ensure_gatt_interfaces(FuBluezDevice *self, GError **error)
+{
+	guint valid = 0;
+	g_autolist(GDBusObject) obj_list = NULL;
+
+	obj_list = g_dbus_object_manager_get_objects(self->object_manager);
+	for (GList *l = obj_list; l != NULL; l = l->next) {
+		GDBusObject *obj = G_DBUS_OBJECT(l->data);
+		const gchar *obj_path = g_dbus_object_get_object_path(obj);
+
+		/* not us */
+		if (!g_str_has_prefix(g_dbus_object_get_object_path(obj),
+				      g_dbus_proxy_get_object_path(self->proxy)))
+			continue;
+
+		/* add characteristics UUID for reading and writing */
+		if (g_dbus_object_get_interface(obj, "org.bluez.GattCharacteristic1")) {
+			if (!fu_bluez_device_add_characteristic_uuid(
+				self,
+				obj,
+				obj_path,
+				"org.bluez.GattCharacteristic1",
+				error)) {
+				g_prefix_error_literal(error,
+						       "failed to add characteristic UUID: ");
+				return FALSE;
+			}
+			valid += 1;
+		}
+		if (g_dbus_object_get_interface(obj, "org.bluez.GattService1")) {
+			if (!fu_bluez_device_add_instance_by_service_uuid(self,
+									  obj,
+									  obj_path,
+									  "org.bluez.GattService1",
+									  error)) {
+				g_prefix_error_literal(error, "failed to add service UUID: ");
+				return FALSE;
+			}
+			valid += 1;
+		}
+
+		/* battery level is optional */
+		if (g_dbus_object_get_interface(obj, "org.bluez.Battery1")) {
+			if (!fu_bluez_device_read_battery_interface(self,
+								    obj,
+								    obj_path,
+								    "org.bluez.Battery1",
+								    error)) {
+				g_prefix_error_literal(error, "failed to add battery: ");
+				return FALSE;
+			}
+		}
+	}
+
+	/* found nothing */
+	if (valid == 0) {
+		g_set_error_literal(error,
+				    FWUPD_ERROR,
+				    FWUPD_ERROR_NOT_SUPPORTED,
+				    "no supported GATT characteristic or service");
+		return FALSE;
+	}
+
+	/* success */
+	return TRUE;
+}
+
+static gboolean
+fu_bluez_device_probe(FuDevice *device, GError **error)
+{
+	FuDevice *parent;
+	FuBluezDevice *self = FU_BLUEZ_DEVICE(device);
+	g_autoptr(GVariant) val_adapter = NULL;
+	g_autoptr(GVariant) val_address = NULL;
+	g_autoptr(GVariant) val_icon = NULL;
+	g_autoptr(GVariant) val_modalias = NULL;
+	g_autoptr(GVariant) val_name = NULL;
+	g_autoptr(GVariant) val_alias = NULL;
+
+	/* sanity check */
+	parent = fu_device_get_parent(FU_DEVICE(self), error);
+	if (parent == NULL)
+		return FALSE;
+	if (self->proxy == NULL) {
+		g_set_error_literal(error, FWUPD_ERROR, FWUPD_ERROR_NOT_SUPPORTED, "no proxy set");
+		return FALSE;
+	}
+
+	val_address = g_dbus_proxy_get_cached_property(self->proxy, "Address");
+	if (val_address == NULL) {
+		g_set_error_literal(error,
+				    FWUPD_ERROR,
+				    FWUPD_ERROR_NOT_SUPPORTED,
+				    "No required BLE address");
+		return FALSE;
+	}
+	fu_device_set_logical_id(FU_DEVICE(self), fwupd_variant_get_string(val_address));
+	val_adapter = g_dbus_proxy_get_cached_property(self->proxy, "Adapter");
+	if (val_adapter != NULL)
+		fu_device_set_physical_id(FU_DEVICE(self), fwupd_variant_get_string(val_adapter));
+	val_name = g_dbus_proxy_get_cached_property(self->proxy, "Name");
+	if (val_name != NULL) {
+		fu_device_set_name(parent, fwupd_variant_get_string(val_name));
+		/* register the device by its alias, since modalias could be absent */
+		fu_device_add_instance_str(parent, "NAME", fwupd_variant_get_string(val_name));
+		fu_device_build_instance_id_full(parent,
+						 FU_DEVICE_INSTANCE_FLAG_VISIBLE |
+						     FU_DEVICE_INSTANCE_FLAG_QUIRKS,
+						 NULL,
+						 "BLUETOOTH",
+						 "NAME",
+						 NULL);
+	}
+	val_alias = g_dbus_proxy_get_cached_property(self->proxy, "Alias");
+	if (val_alias != NULL) {
+		fu_device_set_name(parent, fwupd_variant_get_string(val_alias));
+		/* register the device by its alias, since modalias could be absent */
+		fu_device_add_instance_str(parent, "ALIAS", fwupd_variant_get_string(val_alias));
+		fu_device_build_instance_id_full(parent,
+						 FU_DEVICE_INSTANCE_FLAG_QUIRKS,
+						 NULL,
+						 "BLUETOOTH",
+						 "ALIAS",
+						 NULL);
+	}
+	val_icon = g_dbus_proxy_get_cached_property(self->proxy, "Icon");
+	if (val_icon != NULL)
+		fu_device_add_icon(parent, fwupd_variant_get_string(val_icon));
+	val_modalias = g_dbus_proxy_get_cached_property(self->proxy, "Modalias");
+	if (val_modalias != NULL)
+		fu_bluetooth_device_set_modalias(FU_BLUETOOTH_DEVICE(parent),
+						 fwupd_variant_get_string(val_modalias));
+
+	/* success, if we added one service or characteristic */
+	if (!fu_bluez_device_ensure_gatt_interfaces(self, error))
+		return FALSE;
+
+	/* success */
+	return TRUE;
+}
+
+static GByteArray *
+fu_bluez_device_read(FuBluetoothProxy *device_proxy, const gchar *uuid, GError **error)
+{
+	FuBluezDevice *self = FU_BLUEZ_DEVICE(device_proxy);
+	FuBluezDeviceUuidItem *item;
+	guint8 byte;
+	g_autofree gchar *title = NULL;
+	g_autoptr(GByteArray) buf = g_byte_array_new();
+	g_autoptr(GVariantBuilder) builder = NULL;
+	g_autoptr(GVariantIter) iter = NULL;
+	g_autoptr(GVariant) val = NULL;
+
+	item = fu_bluez_device_get_uuid_item(self, uuid, error);
+	if (item == NULL)
+		return NULL;
+	if (!fu_bluez_device_ensure_uuid_item_proxy(self, item, error))
+		return NULL;
+
+	/*
+	 * Call the "ReadValue" method through the proxy synchronously.
+	 *
+	 * The method takes one argument: an array of dicts of
+	 * {string:value} specifying the options (here the option is
+	 * "offset":0.
+	 * The result is a byte array.
+	 */
+	builder = g_variant_builder_new(G_VARIANT_TYPE("a{sv}"));
+	g_variant_builder_add(builder, "{sv}", "offset", g_variant_new_uint16(0));
+
+	val = g_dbus_proxy_call_sync(item->proxy,
+				     "ReadValue",
+				     g_variant_new("(a{sv})", builder),
+				     G_DBUS_CALL_FLAGS_NONE,
+				     -1,
+				     NULL,
+				     error);
+	if (val == NULL) {
+		g_prefix_error_literal(error, "Failed to read GattCharacteristic1: ");
+		return NULL;
+	}
+	g_variant_get(val, "(ay)", &iter);
+	while (g_variant_iter_loop(iter, "y", &byte))
+		g_byte_array_append(buf, &byte, 1);
+
+	/* debug a bit */
+	title = g_strdup_printf("ReadValue[%s]", uuid);
+	fu_dump_raw(G_LOG_DOMAIN, title, buf->data, buf->len);
+
+	/* success */
+	return g_steal_pointer(&buf);
+}
+
+static gboolean
+fu_bluez_device_write(FuBluetoothProxy *device_proxy,
+		      const gchar *uuid,
+		      GByteArray *buf,
+		      GError **error)
+{
+	FuBluezDevice *self = FU_BLUEZ_DEVICE(device_proxy);
+	FuBluezDeviceUuidItem *item;
+	g_autofree gchar *title = NULL;
+	g_autoptr(GVariantBuilder) opt_builder = NULL;
+	g_autoptr(GVariantBuilder) val_builder = NULL;
+	g_autoptr(GVariant) ret = NULL;
+	GVariant *opt_variant = NULL;
+	GVariant *val_variant = NULL;
+
+	item = fu_bluez_device_get_uuid_item(self, uuid, error);
+	if (item == NULL)
+		return FALSE;
+	if (!fu_bluez_device_ensure_uuid_item_proxy(self, item, error))
+		return FALSE;
+
+	/* debug a bit */
+	title = g_strdup_printf("WriteValue[%s]", uuid);
+	fu_dump_raw(G_LOG_DOMAIN, title, buf->data, buf->len);
+
+	/* build the value variant */
+	val_builder = g_variant_builder_new(G_VARIANT_TYPE("ay"));
+	for (gsize i = 0; i < buf->len; i++)
+		g_variant_builder_add(val_builder, "y", buf->data[i]);
+	val_variant = g_variant_new("ay", val_builder);
+
+	/* build the options variant (offset = 0) */
+	opt_builder = g_variant_builder_new(G_VARIANT_TYPE("a{sv}"));
+	g_variant_builder_add(opt_builder, "{sv}", "offset", g_variant_new_uint16(0));
+	opt_variant = g_variant_new("a{sv}", opt_builder);
+
+	ret = g_dbus_proxy_call_sync(item->proxy,
+				     "WriteValue",
+				     g_variant_new("(@ay@a{sv})", val_variant, opt_variant),
+				     G_DBUS_CALL_FLAGS_NONE,
+				     -1,
+				     NULL,
+				     error);
+	if (ret == NULL) {
+		g_prefix_error_literal(error, "Failed to write GattCharacteristic1: ");
+		return FALSE;
+	}
+
+	/* success */
+	return TRUE;
+}
+
+static gboolean
+fu_bluez_device_notify_start(FuBluetoothProxy *device_proxy, const gchar *uuid, GError **error)
+{
+	FuBluezDevice *self = FU_BLUEZ_DEVICE(device_proxy);
+	FuBluezDeviceUuidItem *item;
+	g_autoptr(GVariant) retval = NULL;
+
+	item = fu_bluez_device_get_uuid_item(self, uuid, error);
+	if (item == NULL)
+		return FALSE;
+	if (!fu_bluez_device_ensure_uuid_item_proxy(self, item, error))
+		return FALSE;
+	retval = g_dbus_proxy_call_sync(item->proxy,
+					"StartNotify",
+					NULL,
+					G_DBUS_CALL_FLAGS_NONE,
+					-1,
+					NULL,
+					error);
+	if (retval == NULL) {
+		g_prefix_error_literal(error, "failed to enable notifications: ");
+		return FALSE;
+	}
+
+	return TRUE;
+}
+
+static gboolean
+fu_bluez_device_notify_stop(FuBluetoothProxy *device_proxy, const gchar *uuid, GError **error)
+{
+	FuBluezDevice *self = FU_BLUEZ_DEVICE(device_proxy);
+	FuBluezDeviceUuidItem *item;
+	g_autoptr(GVariant) retval = NULL;
+
+	item = fu_bluez_device_get_uuid_item(self, uuid, error);
+	if (item == NULL)
+		return FALSE;
+	if (!fu_bluez_device_ensure_uuid_item_proxy(self, item, error))
+		return FALSE;
+	retval = g_dbus_proxy_call_sync(item->proxy,
+					"StopNotify",
+					NULL,
+					G_DBUS_CALL_FLAGS_NONE,
+					-1,
+					NULL,
+					error);
+	if (retval == NULL) {
+		g_prefix_error_literal(error, "failed to disable notifications: ");
+		return FALSE;
+	}
+
+	return TRUE;
+}
+
+static FuIOChannel *
+fu_bluez_device_method_acquire(FuBluezDevice *self,
+			       const gchar *method,
+			       const gchar *uuid,
+			       gint32 *mtu,
+			       GError **error)
+{
+#ifdef HAVE_GIO_UNIX
+	FuBluezDeviceUuidItem *item;
+	GVariant *opt_variant = NULL;
+	gint fd_id;
+	g_autoptr(GVariantBuilder) opt_builder = NULL;
+	g_autoptr(GVariant) val = NULL;
+	g_autoptr(GUnixFDList) out_fd_list = NULL;
+
+	item = fu_bluez_device_get_uuid_item(self, uuid, error);
+	if (item == NULL)
+		return NULL;
+	if (!fu_bluez_device_ensure_uuid_item_proxy(self, item, error))
+		return NULL;
+
+	opt_builder = g_variant_builder_new(G_VARIANT_TYPE("a{sv}"));
+	opt_variant = g_variant_new("a{sv}", opt_builder);
+
+	val = g_dbus_proxy_call_with_unix_fd_list_sync(item->proxy,
+						       method,
+						       g_variant_new("(@a{sv})", opt_variant),
+						       G_DBUS_CALL_FLAGS_NONE,
+						       -1,
+						       NULL, /* fd list */
+						       &out_fd_list,
+						       NULL,
+						       error);
+	if (val == NULL) {
+		g_prefix_error(error, "failed to call %s: ", method);
+		return NULL;
+	}
+
+	g_variant_get_child(val, 0, "h", &fd_id);
+	if (mtu != NULL)
+		g_variant_get_child(val, 1, "q", mtu);
+
+	return fu_io_channel_unix_new(g_unix_fd_list_get(out_fd_list, fd_id, NULL));
+#else
+	g_set_error_literal(error,
+			    FWUPD_ERROR,
+			    FWUPD_ERROR_NOT_SUPPORTED,
+			    "not supported as <gio-unix.h> not available");
+	return NULL;
+#endif
+}
+
+static FuIOChannel *
+fu_bluez_device_aquire_notify(FuBluetoothProxy *device_proxy,
+			      const gchar *uuid,
+			      gint32 *mtu,
+			      GError **error)
+{
+	FuBluezDevice *self = FU_BLUEZ_DEVICE(device_proxy);
+	return fu_bluez_device_method_acquire(self, "AcquireNotify", uuid, mtu, error);
+}
+
+static FuIOChannel *
+fu_bluez_device_aquire_write(FuBluetoothProxy *device_proxy,
+			     const gchar *uuid,
+			     gint32 *mtu,
+			     GError **error)
+{
+	FuBluezDevice *self = FU_BLUEZ_DEVICE(device_proxy);
+	return fu_bluez_device_method_acquire(self, "AcquireWrite", uuid, mtu, error);
+}
+
+static void
+fu_bluez_device_incorporate(FuDevice *device, FuDevice *donor)
+{
+	FuBluezDevice *self = FU_BLUEZ_DEVICE(device);
+	FuBluezDevice *udonor = FU_BLUEZ_DEVICE(donor);
+
+	g_return_if_fail(FU_IS_BLUEZ_DEVICE(device));
+	g_return_if_fail(FU_IS_BLUEZ_DEVICE(donor));
+
+	for (guint i = 0; i < udonor->uuids->len; i++) {
+		FuBluezDeviceUuidItem *item = g_ptr_array_index(udonor->uuids, i);
+		fu_bluez_device_add_uuid_path(self, item->uuid, item->path);
+	}
+	if (self->object_manager == NULL && udonor->object_manager != NULL)
+		self->object_manager = g_object_ref(udonor->object_manager);
+	if (self->proxy == NULL && udonor->proxy != NULL)
+		self->proxy = g_object_ref(udonor->proxy);
+}
+
+static gchar *
+fu_bluez_device_convert_version(FuDevice *device, guint64 version_raw)
+{
+	return fu_version_from_uint16(version_raw, fu_device_get_version_format(device));
+}
+
+static void
+fu_bluez_device_export(FuDevice *device, FwupdJsonObject *json_obj, FwupdCodecFlags flags)
+{
+	FuBluezDevice *self = FU_BLUEZ_DEVICE(device);
+
+	/* UUID -> path */
+	if (self->uuids->len > 0) {
+		g_autoptr(FwupdJsonArray) json_arr = fwupd_json_array_new();
+		for (guint i = 0; i < self->uuids->len; i++) {
+			FuBluezDeviceUuidItem *item = g_ptr_array_index(self->uuids, i);
+			g_autoptr(FwupdJsonObject) json_obj_tmp = fwupd_json_object_new();
+			fwupd_json_object_add_string(json_obj_tmp, "Uuid", item->uuid);
+			fwupd_json_object_add_string(json_obj_tmp, "Path", item->path);
+			fwupd_json_array_add_object(json_arr, json_obj_tmp);
+		}
+		fwupd_json_object_add_array(json_obj, "Uuids", json_arr);
+	}
+}
+
+static gboolean
+fu_bluez_device_build(FuDevice *device, FwupdJsonObject *json_obj, GError **error)
+{
+	FuBluezDevice *self = FU_BLUEZ_DEVICE(device);
+	g_autoptr(FwupdJsonArray) json_array_uuids = NULL;
+
+	/* array of UUIDs -> paths */
+	json_array_uuids = fwupd_json_object_get_array(json_obj, "Uuids", NULL);
+	if (json_array_uuids != NULL) {
+		for (guint i = 0; i < fwupd_json_array_get_size(json_array_uuids); i++) {
+			const gchar *uuid;
+			const gchar *path;
+			g_autoptr(FwupdJsonObject) json_obj_tmp = NULL;
+
+			json_obj_tmp = fwupd_json_array_get_object(json_array_uuids, i, error);
+			if (json_obj_tmp == NULL)
+				return FALSE;
+			uuid = fwupd_json_object_get_string(json_obj_tmp, "Uuid", error);
+			if (uuid == NULL)
+				return FALSE;
+			path = fwupd_json_object_get_string(json_obj_tmp, "Path", error);
+			if (path == NULL)
+				return FALSE;
+			fu_bluez_device_add_uuid_path(self, uuid, path);
+		}
+	}
+
+	/* success */
+	return TRUE;
+}
+
+static void
+fu_bluez_device_get_property(GObject *object, guint prop_id, GValue *value, GParamSpec *pspec)
+{
+	FuBluezDevice *self = FU_BLUEZ_DEVICE(object);
+	switch (prop_id) {
+	case PROP_OBJECT_MANAGER:
+		g_value_set_object(value, self->object_manager);
+		break;
+	case PROP_PROXY:
+		g_value_set_object(value, self->proxy);
+		break;
+	default:
+		G_OBJECT_WARN_INVALID_PROPERTY_ID(object, prop_id, pspec);
+		break;
+	}
+}
+
+static void
+fu_bluez_device_set_property(GObject *object, guint prop_id, const GValue *value, GParamSpec *pspec)
+{
+	FuBluezDevice *self = FU_BLUEZ_DEVICE(object);
+	switch (prop_id) {
+	case PROP_OBJECT_MANAGER:
+		self->object_manager = g_value_dup_object(value);
+		break;
+	case PROP_PROXY:
+		self->proxy = g_value_dup_object(value);
+		break;
+	default:
+		G_OBJECT_WARN_INVALID_PROPERTY_ID(object, prop_id, pspec);
+		break;
+	}
+}
+
+static void
+fu_bluez_device_finalize(GObject *object)
+{
+	FuBluezDevice *self = FU_BLUEZ_DEVICE(object);
+
+	g_ptr_array_unref(self->uuids);
+	if (self->proxy != NULL)
+		g_object_unref(self->proxy);
+	if (self->object_manager != NULL)
+		g_object_unref(self->object_manager);
+	G_OBJECT_CLASS(fu_bluez_device_parent_class)->finalize(object);
+}
+
+static void
+fu_bluez_device_init(FuBluezDevice *self)
+{
+	self->uuids =
+	    g_ptr_array_new_with_free_func((GDestroyNotify)fu_bluez_device_uuid_item_free);
+}
+
+static void
+fu_bluez_device_class_init(FuBluezDeviceClass *klass)
+{
+	FuDeviceClass *device_class = FU_DEVICE_CLASS(klass);
+	FuBluetoothProxyClass *bluetooth_proxy_class = FU_BLUETOOTH_PROXY_CLASS(klass);
+	GObjectClass *object_class = G_OBJECT_CLASS(klass);
+	GParamSpec *pspec;
+
+	object_class->get_property = fu_bluez_device_get_property;
+	object_class->set_property = fu_bluez_device_set_property;
+	object_class->finalize = fu_bluez_device_finalize;
+	device_class->probe = fu_bluez_device_probe;
+	device_class->to_string = fu_bluez_device_to_string;
+	device_class->incorporate = fu_bluez_device_incorporate;
+	device_class->convert_version = fu_bluez_device_convert_version;
+	device_class->build = fu_bluez_device_build;
+	device_class->export = fu_bluez_device_export;
+
+	bluetooth_proxy_class->read = fu_bluez_device_read;
+	bluetooth_proxy_class->write = fu_bluez_device_write;
+	bluetooth_proxy_class->notify_start = fu_bluez_device_notify_start;
+	bluetooth_proxy_class->notify_stop = fu_bluez_device_notify_stop;
+	bluetooth_proxy_class->aquire_notify = fu_bluez_device_aquire_notify;
+	bluetooth_proxy_class->aquire_write = fu_bluez_device_aquire_write;
+
+	/**
+	 * FuBluezDevice:object-manager:
+	 *
+	 * The object manager instance for all devices.
+	 *
+	 * Since: 1.5.8
+	 */
+	pspec = g_param_spec_object("object-manager",
+				    NULL,
+				    NULL,
+				    G_TYPE_DBUS_OBJECT_MANAGER,
+				    G_PARAM_READWRITE | G_PARAM_CONSTRUCT | G_PARAM_STATIC_NAME);
+	g_object_class_install_property(object_class, PROP_OBJECT_MANAGER, pspec);
+
+	/**
+	 * FuBluezDevice:proxy:
+	 *
+	 * The D-Bus proxy for the object.
+	 *
+	 * Since: 1.5.8
+	 */
+	pspec = g_param_spec_object("proxy",
+				    NULL,
+				    NULL,
+				    G_TYPE_DBUS_PROXY,
+				    G_PARAM_READWRITE | G_PARAM_CONSTRUCT | G_PARAM_STATIC_NAME);
+	g_object_class_install_property(object_class, PROP_PROXY, pspec);
+}

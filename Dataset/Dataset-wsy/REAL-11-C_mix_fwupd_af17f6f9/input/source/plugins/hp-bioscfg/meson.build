@@ -1,0 +1,50 @@
+allow_uefi or subdir_done()
+host_machine.system() == 'linux' or subdir_done()
+
+cargs = ['-DG_LOG_DOMAIN="FuPluginHpBiosCfg"']
+plugins += {
+  meson.current_source_dir().split('/')[-1]: true,
+}
+
+plugin_builtin_hp_bioscfg = static_library(
+  'fu_plugin_hp_bioscfg',
+  sources: [
+    'fu-hp-bioscfg-plugin.c',
+  ],
+  include_directories: plugin_incdirs,
+  c_args: [
+    cargs,
+  ],
+  link_with: plugin_libs,
+  dependencies: plugin_deps,
+)
+plugin_builtins += plugin_builtin_hp_bioscfg
+
+if get_option('tests')
+  e = executable(
+    'hp-bioscfg-self-test',
+    sources: [
+      'fu-self-test.c',
+    ],
+    include_directories: plugin_incdirs,
+    dependencies: plugin_deps,
+    link_with: [
+      fwupd,
+      fwupdplugin,
+      plugin_builtin_hp_bioscfg,
+      plugin_builtin_linux_fwattr,
+    ],
+    c_args: [
+      cargs,
+      '-DSRCDIR="' + meson.current_source_dir() + '"',
+    ],
+  )
+  test(
+    'hp-bioscfg-self-test',
+    e,
+    env: {
+      'G_TEST_BUILDDIR': meson.current_build_dir(),
+      'G_TEST_SRCDIR': meson.current_source_dir(),
+    },
+  )
+endif

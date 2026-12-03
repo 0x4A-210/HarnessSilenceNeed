@@ -1,0 +1,713 @@
+/**
+ * XML Security Library (http://www.aleksey.com/xmlsec).
+ *
+ * This is free software; see the Copyright file in the source distribution for precise wording.
+ *
+ * Copyright (C) 2002-2026 Aleksey Sanin <aleksey@aleksey.com>. All Rights Reserved.
+ */
+/**
+ * @addtogroup xmlsec_core_list
+ * @brief Generic list structure functions.
+ */
+#include "globals.h"
+
+#include <stdlib.h>
+#include <string.h>
+
+#include <libxml/tree.h>
+
+#include <xmlsec/xmlsec.h>
+#include <xmlsec/list.h>
+#include <xmlsec/errors.h>
+
+static int              xmlSecPtrListEnsureSize                 (xmlSecPtrListPtr list,
+                                                                 xmlSecSize size);
+
+static xmlSecAllocMode gAllocMode = xmlSecAllocModeDouble;
+static xmlSecSize gInitialSize = 64;
+
+/**
+ * @brief Sets the default allocation mode and initial list size.
+ * @details Sets new default allocation mode and minimal initial list size.
+ * Note: @p defAllocMode is not validated here (consistent with
+ * #xmlSecBufferSetDefaultAllocMode); an invalid value is rejected with an
+ * error when a list actually grows (the allocation mode is validated at
+ * use time).
+ * @param defAllocMode the new default memory allocation mode.
+ * @param defInitialSize the new default minimal initial size.
+ */
+void
+xmlSecPtrListSetDefaultAllocMode(xmlSecAllocMode defAllocMode, xmlSecSize defInitialSize) {
+    xmlSecAssert(defInitialSize > 0);
+
+    gAllocMode = defAllocMode;
+    gInitialSize = defInitialSize;
+}
+
+/**
+ * @brief Creates a new list object.
+ * @details Creates new list object. Caller is responsible for freeing returned list
+ * by calling #xmlSecPtrListDestroy function.
+ * @param id the list klass.
+ * @return pointer to newly allocated list or NULL if an error occurs.
+ */
+xmlSecPtrListPtr
+xmlSecPtrListCreate(xmlSecPtrListId id) {
+    xmlSecPtrListPtr list;
+    int ret;
+
+    xmlSecAssert2(id != xmlSecPtrListIdUnknown, NULL);
+
+    /* Allocate a new xmlSecPtrList and fill the fields. */
+    list = (xmlSecPtrListPtr)xmlMalloc(sizeof(xmlSecPtrList));
+    if(list == NULL) {
+        xmlSecMallocError(sizeof(xmlSecPtrList),
+                          xmlSecPtrListKlassGetName(id));
+        return(NULL);
+    }
+
+    ret = xmlSecPtrListInitialize(list, id);
+    if(ret < 0) {
+        xmlSecInternalError("xmlSecPtrListInitialize",
+                            xmlSecPtrListKlassGetName(id));
+        xmlFree(list);
+        return(NULL);
+    }
+
+    return(list);
+}
+
+/**
+ * @brief Destroys a list object.
+ * @details Destroys @p list created with #xmlSecPtrListCreate function.
+ * @param list the pointer to list.
+ */
+void
+xmlSecPtrListDestroy(xmlSecPtrListPtr list) {
+    xmlSecAssert(xmlSecPtrListIsValid(list));
+    xmlSecPtrListFinalize(list);
+    xmlFree(list);
+}
+
+/**
+ * @brief Initializes a list object.
+ * @details Initializes the list of given klass. Caller is responsible
+ * for cleaning up by calling #xmlSecPtrListFinalize function.
+ * @param list the pointer to list.
+ * @param id the list klass.
+ * @return 0 on success or a negative value if an error occurs.
+ */
+int
+xmlSecPtrListInitialize(xmlSecPtrListPtr list, xmlSecPtrListId id) {
+    xmlSecAssert2(id != xmlSecPtrListIdUnknown, -1);
+    xmlSecAssert2(list != NULL, -1);
+
+    memset(list, 0, sizeof(xmlSecPtrList));
+    list->id = id;
+    list->allocMode = gAllocMode;
+
+    return(0);
+}
+
+/**
+ * @brief Cleans up a list object.
+ * @details Cleans up the list initialized with #xmlSecPtrListInitialize function.
+ * @param list the pointer to list.
+ */
+void
+xmlSecPtrListFinalize(xmlSecPtrListPtr list) {
+    xmlSecAssert(xmlSecPtrListIsValid(list));
+
+    xmlSecPtrListEmpty(list);
+    memset(list, 0, sizeof(xmlSecPtrList));
+}
+
+/**
+ * @brief Removes all items from @p list (if any).
+ * @param list the pointer to list.
+ */
+void
+xmlSecPtrListEmpty(xmlSecPtrListPtr list) {
+    xmlSecAssert(xmlSecPtrListIsValid(list));
+    xmlSecAssert((list->use == 0) || (list->data != NULL));
+
+    if(list->id->destroyItem != NULL) {
+        xmlSecSize pos;
+
+        for(pos = 0; pos < list->use; ++pos) {
+            if(list->data[pos] != NULL) {
+                list->id->destroyItem(list->data[pos]);
+            }
+        }
+    }
+    if(list->data != NULL) {
+        xmlFree(list->data);
+    }
+    list->max = list->use = 0;
+    list->data = NULL;
+}
+
+/**
+ * @brief Copies items from one list to another.
+ * @details Copies @p src list items to @p dst list using duplicateItem method
+ * of the list klass. If duplicateItem is provided then the list klass must
+ * also provide destroyItem so partially copied items can be released on
+ * errors. If duplicateItem method is NULL then we just copy pointers to
+ * items, unless destroyItem is also provided, in which case the copy is
+ * rejected because finalizing both lists would free each shared item twice.
+ * Note that the items are appended to the end of the @p dst list, after the
+ * items @p dst already holds: callers who want @p dst to become a copy of
+ * @p src must call #xmlSecPtrListEmpty on @p dst first.
+ * @param dst the pointer to destination list.
+ * @param src the pointer to source list.
+ * @return 0 on success or a negative value if an error occurs.
+ */
+int
+xmlSecPtrListCopy(xmlSecPtrListPtr dst, xmlSecPtrListPtr src) {
+    xmlSecSize ii;
+    xmlSecSize initialUse;
+    int ret;
+
+    xmlSecAssert2(xmlSecPtrListIsValid(dst), -1);
+    xmlSecAssert2(xmlSecPtrListIsValid(src), -1);
+    xmlSecAssert2(dst->id == src->id, -1);
+
+    if(dst == src) {
+        /* copying a list to itself is a no-op */
+        return(0);
+    }
+
+    /*
+     * A list klass that shares raw item pointers (duplicateItem is NULL)
+     * and destroys items on finalize/empty (destroyItem is not NULL) would
+     * double free each shared item if both lists were finalized, so such
+     * klasses are not copyable.
+     */
+    if((dst->id->duplicateItem == NULL) && (dst->id->destroyItem != NULL)) {
+        xmlSecError(XMLSEC_ERRORS_HERE,
+            (const char*)xmlSecPtrListGetName(dst),
+            "xmlSecPtrListCopy",
+            XMLSEC_ERRORS_R_XMLSEC_FAILED,
+            "list klass is not copyable (destroyItem set without duplicateItem)");
+        return(-1);
+    }
+    /*
+     * A list klass that provides duplicateItem without destroyItem cannot
+     * release the already-duplicated items if duplicateItem fails mid-copy,
+     * so such klasses are not copyable (the klass documentation requires
+     * destroyItem when duplicateItem is set).
+     */
+    if((dst->id->duplicateItem != NULL) && (dst->id->destroyItem == NULL)) {
+        xmlSecError(XMLSEC_ERRORS_HERE,
+            (const char*)xmlSecPtrListGetName(dst),
+            "xmlSecPtrListCopy",
+            XMLSEC_ERRORS_R_XMLSEC_FAILED,
+            "list klass is not copyable (duplicateItem set without destroyItem)");
+        return(-1);
+    }
+    if(dst->use > (XMLSEC_SIZE_MAX - src->use)) {
+        xmlSecInternalError3("xmlSecPtrListCopy", xmlSecPtrListGetName(dst),
+            "dst->use=" XMLSEC_SIZE_FMT "; src->use=" XMLSEC_SIZE_FMT, dst->use, src->use);
+        return(-1);
+    }
+
+    /* allocate memory */
+    initialUse = dst->use;
+    ret = xmlSecPtrListEnsureSize(dst, dst->use + src->use);
+    if(ret < 0) {
+        xmlSecInternalError2("xmlSecPtrListEnsureSize", xmlSecPtrListGetName(dst),
+            "size=" XMLSEC_SIZE_FMT, dst->use + src->use);
+        return(-1);
+    }
+
+    /* copy one item after another */
+    for(ii = 0; ii < src->use; ++ii, ++dst->use) {
+        xmlSecAssert2(src->data != NULL, -1);
+        xmlSecAssert2(dst->data != NULL, -1);
+
+        if((dst->id->duplicateItem != NULL) && (src->data[ii] != NULL)) {
+            dst->data[dst->use] = dst->id->duplicateItem(src->data[ii]);
+            if(dst->data[dst->use] == NULL) {
+                xmlSecSize pos;
+
+                if(dst->id->destroyItem != NULL) {
+                    for(pos = initialUse; pos < dst->use; ++pos) {
+                        xmlSecAssert2(dst->data != NULL, -1);
+                        if(dst->data[pos] != NULL) {
+                            dst->id->destroyItem(dst->data[pos]);
+                            dst->data[pos] = NULL;
+                        }
+                    }
+                }
+                dst->use = initialUse;
+                xmlSecInternalError("duplicateItem", xmlSecPtrListGetName(dst));
+                return(-1);
+            }
+        } else {
+            dst->data[dst->use] = src->data[ii];
+        }
+    }
+
+    return(0);
+}
+
+/**
+ * @brief Creates a new copy of @p list.
+ * @details Creates a new copy of @p list and copies its items using the
+ * #xmlSecPtrListCopy function. The items are duplicated only when the list
+ * klass provides a duplicateItem method; otherwise the new list shares the
+ * raw item pointers with @p list.
+ * @param list the pointer to list.
+ * @return pointer to newly allocated list or NULL if an error occurs.
+ */
+xmlSecPtrListPtr
+xmlSecPtrListDuplicate(xmlSecPtrListPtr list) {
+    xmlSecPtrListPtr newList;
+    int ret;
+
+    xmlSecAssert2(xmlSecPtrListIsValid(list), NULL);
+
+    newList = xmlSecPtrListCreate(list->id);
+    if(newList == NULL) {
+        xmlSecInternalError("xmlSecPtrListCreate",
+                            xmlSecPtrListGetName(list));
+        return(NULL);
+    }
+
+    /* Preserve the source list allocation mode: xmlSecPtrListCreate picked
+     * up the current global default allocation mode, so overwrite it with
+     * the source list's mode */
+    newList->allocMode = list->allocMode;
+
+    ret = xmlSecPtrListCopy(newList, list);
+    if(ret < 0) {
+        xmlSecInternalError("xmlSecPtrListCopy",
+                            xmlSecPtrListGetName(list));
+        xmlSecPtrListDestroy(newList);
+        return(NULL);
+    }
+    return(newList);
+}
+
+/**
+ * @brief Gets list size.
+ * @param list the pointer to list.
+ * @return the number of items in @p list.
+ */
+xmlSecSize
+xmlSecPtrListGetSize(xmlSecPtrListPtr list) {
+    xmlSecAssert2(xmlSecPtrListIsValid(list), 0);
+
+    return(list->use);
+}
+
+/**
+ * @brief Gets item from the list.
+ * @param list the pointer to list.
+ * @param pos the item position.
+ * @return the list item at position @p pos or NULL if @p pos is greater
+ * than or equal to the number of items in the list or an error occurs.
+ */
+xmlSecPtr
+xmlSecPtrListGetItem(xmlSecPtrListPtr list, xmlSecSize pos) {
+    xmlSecAssert2(xmlSecPtrListIsValid(list), NULL);
+
+    if(pos >= list->use) {
+        return(NULL);
+    }
+    xmlSecAssert2(list->data != NULL, NULL);
+
+    return(list->data[pos]);
+}
+
+/**
+ * @brief Adds @p item to the end of the @p list.
+ * @param list the pointer to list.
+ * @param item the item.
+ * @return 0 on success or a negative value if an error occurs.
+ */
+int
+xmlSecPtrListAdd(xmlSecPtrListPtr list, xmlSecPtr item) {
+    int ret;
+
+    xmlSecAssert2(xmlSecPtrListIsValid(list), -1);
+    xmlSecAssert2(list->use < XMLSEC_SIZE_MAX, -1);
+
+    ret = xmlSecPtrListEnsureSize(list, list->use + 1);
+    if(ret < 0) {
+        xmlSecInternalError2("xmlSecPtrListEnsureSize", xmlSecPtrListGetName(list),
+            "size=" XMLSEC_SIZE_FMT, list->use + 1);
+        return(-1);
+    }
+
+    list->data[list->use++] = item;
+    return(0);
+}
+
+/**
+ * @brief Inserts an item at the given position.
+ * @details Inserts @p item at the position @p pos in the @p list. If @p pos
+ * is greater than or equal to the number of items in the @p list, the item
+ * is appended at the end of the list.
+ * @param list the pointer to list.
+ * @param item the item.
+ * @param pos the position to insert at.
+ * @return 0 on success or a negative value if an error occurs.
+ */
+int
+xmlSecPtrListInsert(xmlSecPtrListPtr list, xmlSecPtr item, xmlSecSize pos) {
+    int ret;
+
+    xmlSecAssert2(xmlSecPtrListIsValid(list), -1);
+    xmlSecAssert2(list->use < XMLSEC_SIZE_MAX, -1);
+
+    ret = xmlSecPtrListEnsureSize(list, list->use + 1);
+    if(ret < 0) {
+        xmlSecInternalError2("xmlSecPtrListEnsureSize", xmlSecPtrListGetName(list),
+            "size=" XMLSEC_SIZE_FMT, list->use + 1);
+        return(-1);
+    }
+
+    if(pos < list->use) {
+        /* move items [pos, use) to [pos + 1, use + 1) and insert new item at pos */
+        memmove(&(list->data[pos + 1]), &(list->data[pos]), sizeof(xmlSecPtr) * (list->use - pos));
+        list->data[pos] = item;
+        ++list->use;
+    } else {
+        /* insert at the end of the list if pos >= size */
+        list->data[list->use++] = item;
+    }
+
+    /* done */
+    return(0);
+}
+
+/**
+ * @brief Sets a list item at the given position.
+ * @details Sets the value of list item at position @p pos. The old value
+ * is destroyed if the list klass provides a destroyItem method and the
+ * current value is not NULL.
+ * @param list the pointer to list.
+ * @param item the item.
+ * @param pos the position.
+ * @return 0 on success or a negative value if an error occurs.
+ */
+int
+xmlSecPtrListSet(xmlSecPtrListPtr list, xmlSecPtr item, xmlSecSize pos) {
+    xmlSecAssert2(xmlSecPtrListIsValid(list), -1);
+    xmlSecAssert2(list->data != NULL, -1);
+    xmlSecAssert2(pos < list->use, -1);
+
+    if(item == list->data[pos]) {
+        /* setting an item to the value it already holds is a no-op */
+        return(0);
+    }
+
+    if((list->id->destroyItem != NULL) && (list->data[pos] != NULL)) {
+        list->id->destroyItem(list->data[pos]);
+    }
+    list->data[pos] = item;
+    return(0);
+}
+
+/**
+ * @brief Destroys a list item at the given position.
+ * @details Destroys the list item at the position @p pos if the list klass
+ * provides a destroyItem method and the item is not NULL, and shifts all
+ * following items towards the beginning of the list.
+ * @param list the pointer to list.
+ * @param pos the position.
+ * @return 0 on success or a negative value if an error occurs.
+ */
+int
+xmlSecPtrListRemove(xmlSecPtrListPtr list, xmlSecSize pos) {
+    xmlSecAssert2(xmlSecPtrListIsValid(list), -1);
+    xmlSecAssert2(list->data != NULL, -1);
+    xmlSecAssert2(pos < list->use, -1);
+
+    if((list->id->destroyItem != NULL) && (list->data[pos] != NULL)) {
+        list->id->destroyItem(list->data[pos]);
+    }
+    if(pos < (list->use - 1)) {
+        memmove(&(list->data[pos]), &(list->data[pos + 1]), sizeof(xmlSecPtr) * (list->use - pos - 1));
+    }
+    --list->use;
+    list->data[list->use] = NULL;
+    return(0);
+}
+
+/**
+ * @brief Removes and returns a list item.
+ * @details Removes the list item at the position @p pos, shifts all following
+ * items towards the beginning of the list, and returns the removed item.
+ * @param list the pointer to list.
+ * @param pos the position.
+ * @return the pointer to the list item. The caller is responsible for destroying the returned item.
+ */
+xmlSecPtr
+xmlSecPtrListRemoveAndReturn(xmlSecPtrListPtr list, xmlSecSize pos) {
+    xmlSecPtr res;
+
+    xmlSecAssert2(xmlSecPtrListIsValid(list), NULL);
+    xmlSecAssert2(list->data != NULL, NULL);
+    xmlSecAssert2(pos < list->use, NULL);
+
+    res = list->data[pos];
+    if(pos < (list->use - 1)) {
+        memmove(&(list->data[pos]), &(list->data[pos + 1]), sizeof(xmlSecPtr) * (list->use - pos - 1));
+    }
+    --list->use;
+    list->data[list->use] = NULL;
+    return(res);
+}
+
+/**
+ * @brief Removes and returns the last item from the list.
+ * @param list the pointer to list.
+ * @return the pointer to the last list item, or NULL if the list is empty or an error occurs. The caller is
+ * responsible for destroying the returned item.
+ */
+xmlSecPtr
+xmlSecPtrListPopLast(xmlSecPtrListPtr list) {
+    xmlSecAssert2(xmlSecPtrListIsValid(list), NULL);
+
+    if(list->use == 0) {
+        return(NULL);
+    }
+    return(xmlSecPtrListRemoveAndReturn(list, list->use - 1));
+}
+
+static inline void
+xmlSecPtrListSwapItems(xmlSecPtr* item1, xmlSecPtr* item2) {
+    xmlSecPtr tmp;
+
+    tmp = (*item1);
+    (*item1) = (*item2);
+    (*item2) = tmp;
+}
+
+/*
+ * Sifts the item at position @p root down the heap (data[0..size) until the
+ * max-heap property is restored.
+ */
+static inline void
+xmlSecPtrListHeapSiftDown(xmlSecPtr* data, xmlSecSize size, xmlSecSize root, xmlSecPtrListCompareMethod compare) {
+    xmlSecSize left;
+    xmlSecSize right;
+    xmlSecSize largest;
+
+    xmlSecAssert(size > 0);
+    xmlSecAssert(root < size);
+
+    for(;;) {
+
+        /* a node without children is already in place; for size >= 2 the check
+         * also keeps 2 * root + 2 from overflowing xmlSecSize (for size == 1 the
+         * subtraction wraps, but then the asserted root must be 0 and both child
+         * indexes are rejected by the bounds checks below) */
+        if(root > (size - 2) / 2) {
+            return;
+        }
+
+        largest = root;
+        left = (2 * root) + 1;
+        right = (2 * root) + 2;
+        if((left < size) && (compare(data[left], data[largest]) > 0)) {
+            largest = left;
+        }
+        if((right < size) && (compare(data[right], data[largest]) > 0)) {
+            largest = right;
+        }
+        if(largest == root) {
+            return;
+        }
+
+        xmlSecPtrListSwapItems(&(data[root]), &(data[largest]));
+        root = largest;
+    }
+}
+
+/**
+ * @brief Sorts the items of a list in place.
+ * @details Sorts the items of @p list in place using the heapsort algorithm.
+ * The items are compared with the @p compare function, which must return a
+ * value less than zero, zero, or greater than zero depending on whether the
+ * first item should sort before, is equal to, or should sort after the second
+ * item, respectively.
+ * @param list the pointer to list.
+ * @param compare the comparison function (see #xmlSecPtrListCompareMethod).
+ * @return 0 on success or a negative value if an error occurs.
+ */
+int
+xmlSecPtrListSort(xmlSecPtrListPtr list, xmlSecPtrListCompareMethod compare) {
+    xmlSecSize pos;
+
+    xmlSecAssert2(xmlSecPtrListIsValid(list), -1);
+    xmlSecAssert2(compare != NULL, -1);
+
+    if(list->use >= 2) {
+        xmlSecAssert2(list->data != NULL, -1);
+
+        /* build a max-heap over data[0..use) */
+        for(pos = (list->use - 1) / 2; pos != 0; --pos) {
+            xmlSecPtrListHeapSiftDown(list->data, list->use, pos, compare);
+        }
+        xmlSecPtrListHeapSiftDown(list->data, list->use, 0, compare);
+
+        /* move the max item to the end of the list, shrink the heap, and repeat */
+        for(pos = list->use - 1; pos > 0; --pos) {
+            xmlSecPtrListSwapItems(&(list->data[0]), &(list->data[pos]));
+            xmlSecPtrListHeapSiftDown(list->data, pos, 0, compare);
+        }
+    }
+
+    return(0);
+}
+
+/**
+ * @brief Prints debug info about a list.
+ * @details Prints debug information about @p list to the @p output.
+ * @param list the pointer to list.
+ * @param output the pointer to output FILE.
+ */
+void
+xmlSecPtrListDebugDump(xmlSecPtrListPtr list, FILE* output) {
+    xmlSecAssert(xmlSecPtrListIsValid(list));
+    xmlSecAssert(output != NULL);
+
+    fprintf(output, "=== list size: " XMLSEC_SIZE_FMT "\n", list->use);
+    if(list->id->debugDumpItem != NULL) {
+        xmlSecSize pos;
+
+        for(pos = 0; pos < list->use; ++pos) {
+            xmlSecAssert(list->data != NULL);
+            if(list->data[pos] != NULL) {
+                list->id->debugDumpItem(list->data[pos], output);
+            }
+        }
+    }
+}
+
+/**
+ * @brief Prints debug info about a list in XML format.
+ * @details Prints debug information about @p list to the @p output in XML format.
+ * @param list the pointer to list.
+ * @param output the pointer to output FILE.
+ */
+void
+xmlSecPtrListDebugXmlDump(xmlSecPtrListPtr list, FILE* output) {
+    xmlSecAssert(xmlSecPtrListIsValid(list));
+    xmlSecAssert(output != NULL);
+
+    fprintf(output, "<List size=\"" XMLSEC_SIZE_FMT "\">\n", list->use);
+    if(list->id->debugXmlDumpItem != NULL) {
+        xmlSecSize pos;
+
+        for(pos = 0; pos < list->use; ++pos) {
+            xmlSecAssert(list->data != NULL);
+            if(list->data[pos] != NULL) {
+                list->id->debugXmlDumpItem(list->data[pos], output);
+            }
+        }
+    }
+    fprintf(output, "</List>\n");
+}
+
+static int
+xmlSecPtrListEnsureSize(xmlSecPtrListPtr list, xmlSecSize size) {
+    xmlSecPtr* newData;
+    xmlSecSize newSize = 0;
+
+    xmlSecAssert2(xmlSecPtrListIsValid(list), -1);
+
+    if(size <= list->max) {
+        return(0);
+    }
+
+    switch(list->allocMode) {
+        case xmlSecAllocModeExact:
+            if(size > (XMLSEC_SIZE_MAX - 8)) {
+                xmlSecInvalidSizeMoreThanError("size", size, (XMLSEC_SIZE_MAX - 8), NULL);
+                return(-1);
+            }
+            newSize = size + 8;
+            break;
+        case xmlSecAllocModeDouble:
+            if(size > ((XMLSEC_SIZE_MAX - 32) / 2)) {
+                xmlSecInvalidSizeMoreThanError("size", size, ((XMLSEC_SIZE_MAX - 32) / 2), NULL);
+                return(-1);
+            }
+            newSize = 2 * size + 32;
+            break;
+        default:
+            /* an invalid/corrupted allocation mode must not silently fall through
+             * to a clamped (and possibly insufficient) capacity */
+            xmlSecUnsupportedEnumValueError("alloc mode", list->allocMode, NULL);
+            return(-1);
+    }
+
+    if(newSize < gInitialSize) {
+        newSize = gInitialSize;
+    }
+
+    /* guard against sizeof(xmlSecPtr) * newSize overflowing xmlSecSize */
+    if(newSize > (XMLSEC_SIZE_MAX / sizeof(xmlSecPtr))) {
+        xmlSecInvalidSizeMoreThanError("size", newSize, (XMLSEC_SIZE_MAX / sizeof(xmlSecPtr)), NULL);
+        return(-1);
+    }
+
+    if(list->data != NULL) {
+        newData = (xmlSecPtr*)xmlRealloc(list->data, sizeof(xmlSecPtr) * newSize);
+    } else {
+        newData = (xmlSecPtr*)xmlMalloc(sizeof(xmlSecPtr) * newSize);
+    }
+    if(newData == NULL) {
+        xmlSecMallocError(sizeof(xmlSecPtr) * newSize,
+                          xmlSecPtrListGetName(list));
+        return(-1);
+    }
+
+    list->data = newData;
+    list->max = newSize;
+
+    return(0);
+}
+
+/******************************************************************************
+ *
+ * strings list
+ *
+ *****************************************************************************/
+static xmlSecPtr        xmlSecStringListDuplicateItem           (xmlSecPtr ptr);
+static void             xmlSecStringListDestroyItem             (xmlSecPtr ptr);
+
+static xmlSecPtrListKlass xmlSecStringListKlass = {
+    BAD_CAST "strings-list",
+    xmlSecStringListDuplicateItem,              /* xmlSecPtrDuplicateItemMethod duplicateItem; */
+    xmlSecStringListDestroyItem,                /* xmlSecPtrDestroyItemMethod destroyItem; */
+    NULL,                                       /* xmlSecPtrDebugDumpItemMethod debugDumpItem; */
+    NULL,                                       /* xmlSecPtrDebugDumpItemMethod debugXmlDumpItem; */
+};
+
+/**
+ * @brief The strings list klass.
+ * @return strings list klass.
+ */
+xmlSecPtrListId
+xmlSecStringListGetKlass(void) {
+    return(&xmlSecStringListKlass);
+}
+
+static xmlSecPtr
+xmlSecStringListDuplicateItem(xmlSecPtr ptr) {
+    xmlSecAssert2(ptr != NULL, NULL);
+
+    return(xmlStrdup((xmlChar*)ptr));
+}
+
+static void
+xmlSecStringListDestroyItem(xmlSecPtr ptr) {
+    xmlSecAssert(ptr != NULL);
+
+    xmlFree(ptr);
+}
