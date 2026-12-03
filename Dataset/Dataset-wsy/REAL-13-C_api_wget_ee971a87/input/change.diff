@@ -1,0 +1,78 @@
+commit ee971a87480daf63a41aa1700409f9c575e8caa4
+Author: DavidKorczynski <david@adalogics.com>
+Date:   Thu Aug 20 21:19:04 2026 +0100
+
+    wget: fix build (#16030)
+    
+    Signed-off-by: David Korczynski <david@adalogics.com>
+
+diff --git a/projects/wget/Dockerfile b/projects/wget/Dockerfile
+index 232b1d55..a6d97789 100644
+--- a/projects/wget/Dockerfile
++++ b/projects/wget/Dockerfile
+@@ -52,6 +52,11 @@ RUN wget -qO- https://ftp.gnu.org/gnu/libidn/libidn2-latest.tar.gz | tar xz && m
+ RUN wget -qO- https://ftp.gnu.org/gnu/gmp/gmp-6.3.0.tar.gz | tar xz && mv gmp-* gmp
+ RUN git clone --depth=1 --recursive https://github.com/rockdaboot/libpsl.git
+ RUN git clone --depth=1 https://git.lysator.liu.se/nettle/nettle.git --branch=nettle_3.10_release_20240616
++# gnutls dropped its bundled libtasn1 (the --with-included-libtasn1 configure
++# option is gone), so it now needs libtasn1 >= 4.9 from outside. Build it from
++# source into the same static dep prefix as everything else rather than relying
++# on a distro package, so the static link keeps working.
++RUN wget -qO- https://ftp.gnu.org/gnu/libtasn1/libtasn1-4.21.0.tar.gz | tar xz && mv libtasn1-* libtasn1
+ RUN git clone --depth=1 https://gitlab.com/gnutls/gnutls.git
+ 
+ RUN git clone https://git.savannah.gnu.org/git/wget.git
+diff --git a/projects/wget/build.sh b/projects/wget/build.sh
+index e50f0324..cdeb3bc6 100755
+--- a/projects/wget/build.sh
++++ b/projects/wget/build.sh
+@@ -53,13 +53,30 @@ if test $? != 0;then
+         exit 1
+ fi
+ 
++cd $SRC/libtasn1
++./configure --enable-static --disable-shared --disable-doc --prefix=$WGET_DEPS_PATH
++make -j$(nproc)
++make install
++
++# gnutls no longer bundles libtasn1, so libgnutls.a now has undefined asn1_*
++# references. The fuzz target's link list is hardcoded in upstream's
++# fuzz/Makefile.am (XLIBS=...) and every environment hook -- CFLAGS, LIBS,
++# LIB_FUZZING_ENGINE -- lands *before* -lgnutls, which is the wrong side for
++# static archive resolution. Force libtasn1's objects in unconditionally
++# instead, which is order-independent. --allow-multiple-definition goes with
++# it: libtasn1 links its own copy of gnulib, so forcing every object in also
++# brings in c-ctype.o etc., which collide with wget's identical gnulib copy
++# ("multiple definition of `c_tolower'"). They are the same upstream sources,
++# so letting the first definition win is safe.
++export LIB_FUZZING_ENGINE="$LIB_FUZZING_ENGINE -Wl,--whole-archive $WGET_DEPS_PATH/lib/libtasn1.a -Wl,--no-whole-archive -Wl,--allow-multiple-definition"
++
+ cd $SRC/gnutls
+ touch .submodule.stamp
+ ./bootstrap
+ GNUTLS_CFLAGS=`echo $CFLAGS|sed s/-DFUZZING_BUILD_MODE_UNSAFE_FOR_PRODUCTION//`
+ LIBS="-lunistring" \
+ CFLAGS="$GNUTLS_CFLAGS" \
+-./configure --enable-gcc-warnings --enable-static --disable-shared --with-included-libtasn1 \
++./configure --enable-gcc-warnings --enable-static --disable-shared \
+     --with-included-unistring --without-p11-kit --disable-doc --disable-tests --disable-tools --disable-cxx \
+     --disable-maintainer-mode --disable-libdane --disable-gcc-warnings --disable-full-test-suite --disable-guile \
+     --prefix=$WGET_DEPS_PATH
+@@ -79,7 +96,7 @@ sed -i '/GETTEXT_REQUIRE_VERSION/d' configure.ac
+ ./bootstrap --skip-po
+ 
+ # build and run non-networking tests
+-LIBS="-lgnutls -lhogweed -lnettle -lgmp -lidn2 -lunistring -lpsl -lz" \
++LIBS="-lgnutls -ltasn1 -lhogweed -lnettle -lgmp -lidn2 -lunistring -lpsl -lz" \
+ ./configure -C
+ make clean
+ make -j$(nproc) -C lib
+@@ -87,7 +104,7 @@ make -j$(nproc) -C src
+ make -j$(nproc) -C fuzz check
+ 
+ # build for fuzzing
+-LIBS="-lgnutls -lhogweed -lnettle -lgmp -lidn2 -lunistring -lpsl -lz" \
++LIBS="-lgnutls -ltasn1 -lhogweed -lnettle -lgmp -lidn2 -lunistring -lpsl -lz" \
+ ./configure --enable-fuzzing -C
+ make clean
+ make -j$(nproc) -C lib
