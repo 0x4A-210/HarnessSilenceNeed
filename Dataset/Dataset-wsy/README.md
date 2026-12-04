@@ -2,7 +2,7 @@
 
 ## 数据集概述
 
-本数据集包含 **13 个真实的 OSS-Fuzz C/C++ 项目的 harness 退化案例**，分为两批：
+本数据集包含 **37 个真实的 OSS-Fuzz C/C++ 项目的 harness 退化案例**，分为三批：
 
 ### 第一批（REAL-01 ~ REAL-07）- 原始案例
 1. **REAL-01_input_format_libplist_429cbc660a** - libplist JSON 格式支持
@@ -20,6 +20,42 @@
 4. **REAL-04-B_lifecycle_tcpdump_e1c739a8** - tcpdump Juniper 结构体初始化
 5. **REAL-05-B_configuration_flac_d52921bc** - flac sanitizer 配置宏
 6. **REAL-06-B_mix_flac_21ffc935** - flac 命令行工具 fuzzer (mix 类型)
+
+### 第三批（REAL-01-C ~ REAL-24-C）- 24 个新真实案例 (4×6 矩阵)
+
+按显式/隐式 × 本次/非本次 4 个类别，每类 6 种退化类型：
+
+**explicit/introduced（显式/本次）**
+1. REAL-01-C_api_libyang_e4d2f008 - libyang pcre2 兼容 + API 更新
+2. REAL-02-C_api_giflib_3ac8afde - giflib API 变更
+3. REAL-03-C_configuration_libssh_94ab4e35 - libssh ssh-static 构建竞争
+4. REAL-04-C_lifecycle_simdjson_0bb38638 - simdjson 生命周期
+5. REAL-05-C_mix_rabbitmq-c_992ce89a - rabbitmq-c 混合退化
+6. REAL-06-C_state_janet_9395038c - janet 状态管理
+
+**explicit/preexisting（显式/非本次）**
+7. REAL-07-C_api_angle_037aba9e - angle API 变更
+8. REAL-08-C_configuration_cups-filters_039bf7c2 - cups-filters 构建配置
+9. REAL-09-C_input_format_wolfmqtt_b98b146e - wolfMQTT 输入格式
+10. REAL-10-C_lifecycle_monero_2cc3fa48 - monero 生命周期
+11. REAL-11-C_mix_fwupd_af17f6f9 - fwupd 混合退化
+12. REAL-12-C_state_libgd_cd7e322f - libgd 状态管理
+
+**silent/introduced（隐式/本次）**
+13. REAL-13-C_api_wget_ee971a87 - wget API 变更
+14. REAL-14-C_configuration_wget2_955c6866 - wget2 构建配置
+15. REAL-15-C_input_format_xmlsec_fc21ff33 - xmlsec 输入格式
+16. REAL-16-C_lifecycle_ghostscript_67746f24 - ghostscript 生命周期
+17. REAL-17-C_mix_vlc_2deca2c1 - vlc 混合退化
+18. REAL-18-C_state_git_ecd7dc0a - git 状态管理
+
+**silent/preexisting（隐式/非本次）**
+19. REAL-19-C_api_skia_6741bace - skia API 变更
+20. REAL-20-C_configuration_lua_dd81eb97 - lua 构建配置
+21. REAL-21-C_input_format_libvips_c683ac07 - libvips 输入格式
+22. REAL-22-C_lifecycle_grpc-swift_5ba81a3f - grpc-swift 生命周期
+23. REAL-23-C_mix_zeek_2c9db2bb - zeek 混合退化
+24. REAL-24-C_state_rdkit_a5ca2a69 - rdkit 状态管理
 
 ## 覆盖的项目
 
@@ -85,11 +121,11 @@ REAL-XX_[type]_[project]_[hash]/
 
 | 指标 | 数值 |
 |------|------|
-| 总案例数 | 13 |
-| 不同项目数 | 8 |
-| 总 diff 行数 | ~3000+ |
-| 源文件数量 | ~40+ |
+| 总案例数 | 37 |
+| 不同项目数 | 30+ |
+| 总 diff 行数 | ~10000+ |
 | 类型覆盖 | 6/6 (100%) |
+| 类别覆盖 | 4/4 (100%，第三批) |
 
 ## 使用方式
 
