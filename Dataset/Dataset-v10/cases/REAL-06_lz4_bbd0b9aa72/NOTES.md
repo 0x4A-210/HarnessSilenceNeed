@@ -117,7 +117,7 @@ MEM_INIT(hcstate, 0, ...)         ← 整个上下文清零
 favorDecSpeed 也从 1 变成 0        ← 缺陷
 ```
 
-### 3. 原来的 harness（input/harness/ossfuzz/）
+### 3. 原来的 harness（input/harness/oss-fuzz/compress_hc_fuzzer.c）
 
 ```c
 void* state = malloc(LZ4_sizeofStateHC());        // 每轮新建

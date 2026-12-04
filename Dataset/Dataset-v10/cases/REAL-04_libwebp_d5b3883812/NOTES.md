@@ -138,7 +138,7 @@ if (nalloc_random_bitmask) {
 
 2. **无法用覆盖率量化**。我查了 OSS-Fuzz coverage bucket（2025-09-01 / 09-30 / 11-03 三天），`libwebp` 每次都是 13 个文件，**没有任何含 `nalloc` 的 target**。说明带 `_nalloc` 后缀的变体没有进入覆盖率统计，因此本条拿不到 `before/after` 的覆盖率数字。
 
-3. **`input/source/` 为空**属预期：退化点在 harness 自带的构建脚本和 `nalloc.h`，不涉及库侧源文件改动。
+3. **本条的退化点在 harness 自带的构建脚本和 `nalloc.h`，不涉及库侧源文件改动**——这条原写作「`input/source/` 为空属预期」。2026-11-16 起数据集改为「每条都放该 rev 的完整库树」，本目录的 `input/source/` 已有 346 个文件（libwebp `fdc81ceb` 整棵树），供离线复现，与本条退化机制无关。
 
 4. **`nalloc` 机制的出处**：`nallocfuzz`，来自 https://github.com/catenacyber/nallocfuzz ，同一套机制也被 libssh、libpng 采用。
 
