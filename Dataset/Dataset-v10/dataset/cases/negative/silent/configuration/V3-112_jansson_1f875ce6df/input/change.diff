@@ -1,0 +1,737 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index ee54104c6400a61e0e983fd0533033a141bc5592..36f0bd6e6cb29f830121269d84f0daee137a53d3 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -491,6 +491,7 @@ if (NOT JANSSON_WITHOUT_TESTS)
+    set(api_tests
+          test_array
+          test_chaos
++         test_chaos_realloc
+          test_copy
+          test_dump
+          test_dump_callback
+@@ -510,6 +511,7 @@ if (NOT JANSSON_WITHOUT_TESTS)
+    # such as secure_malloc and secure_free is doing, so exclude it for now.
+    if (NOT MSVC)
+       list(APPEND api_tests test_memory_funcs)
++      list(APPEND api_tests test_memory_funcs_realloc)
+    endif()
+ 
+    # Helper macro for building and linking a test program.
+diff --git a/doc/apiref.rst b/doc/apiref.rst
+index 4bfb68799cd9de9fe0904272a453b49a68dda278..aca92d1c334a2522501d1cfe35210517ff36bb04 100644
+--- a/doc/apiref.rst
++++ b/doc/apiref.rst
+@@ -1907,7 +1907,7 @@ Copying objects preserves the insertion order of keys.
+ Custom Memory Allocation
+ ========================
+ 
+-By default, Jansson uses :func:`malloc()` and :func:`free()` for
++By default, Jansson uses :func:`malloc()`, :func:`realloc()` and :func:`free()` for
+ memory allocation. These functions can be overridden if custom
+ behavior is needed.
+ 
+@@ -1918,6 +1918,16 @@ behavior is needed.
+ 
+        typedef void *(*json_malloc_t)(size_t);
+ 
++.. type:: json_realloc_t
++
++   A typedef for a function pointer with :func:`realloc()`'s
++   signature::
++
++       typedef void *(*json_realloc_t)(void*, size_t);
++
++
++   .. versionadded:: 2.15
++
+ .. type:: json_free_t
+ 
+    A typedef for a function pointer with :func:`free()`'s
+@@ -1932,6 +1942,15 @@ behavior is needed.
+    Jansson's API functions to ensure that all memory operations use
+    the same functions.
+ 
++.. function:: void json_set_alloc_funcs2(json_malloc_t malloc_fn, json_relloc_t relloc_fn, json_free_t free_fn)
++
++   Use *malloc_fn* instead of :func:`malloc()`, *realloc_fn* instead of :func:`realloc()` and *free_fn* instead
++   of :func:`free()`. This function has to be called before any other
++   Jansson's API functions to ensure that all memory operations use
++   the same functions.
++
++   .. versionadded:: 2.15
++
+ .. function:: void json_get_alloc_funcs(json_malloc_t *malloc_fn, json_free_t *free_fn)
+ 
+    Fetch the current malloc_fn and free_fn used. Either parameter
+@@ -1939,6 +1958,13 @@ behavior is needed.
+ 
+    .. versionadded:: 2.8
+ 
++.. function:: void json_get_alloc_funcs2(json_malloc_t *malloc_fn, json_realloc_t *realloc_fn, json_free_t *free_fn)
++
++   Fetch the current malloc_fn,realloc_fn and free_fn used. Either parameter
++   may be NULL.
++
++   .. versionadded:: 2.15
++
+ **Examples:**
+ 
+ Circumvent problems with different CRT heaps on Windows by using
+@@ -1950,6 +1976,12 @@ Use the `Boehm's conservative garbage collector`_ for memory
+ operations::
+ 
+     json_set_alloc_funcs(GC_malloc, GC_free);
++         or
++    json_set_alloc_funcs2(GC_malloc, GC_realloc, GC_free);
++
++
++   When realloc is not defined is it emulated using malloc and free.
++
+ 
+ .. _Boehm's conservative garbage collector: http://www.hboehm.info/gc/
+ 
+diff --git a/src/hashtable.c b/src/hashtable.c
+index 5e97f85112f463271ef37055379070234d9cabd8..a34b7735f9dcb9e703b0087461175023f891a693 100644
+--- a/src/hashtable.c
++++ b/src/hashtable.c
+@@ -154,7 +154,7 @@ static int hashtable_do_rehash(hashtable_t *hashtable) {
+     hashtable->buckets = new_buckets;
+     hashtable->order = new_order;
+ 
+-    for (i = 0; i < hashsize(hashtable->order); i++) {
++    for (i = 0; i < new_size; i++) {
+         hashtable->buckets[i].first = hashtable->buckets[i].last = &hashtable->list;
+     }
+ 
+diff --git a/src/jansson.def b/src/jansson.def
+index 5c76c2f68ed5ca625d15791c32c0e58eacaea78c..605b288552c78f99705c7b9de86308064fc03244 100644
+--- a/src/jansson.def
++++ b/src/jansson.def
+@@ -77,7 +77,9 @@ EXPORTS
+     json_unpack_ex
+     json_vunpack_ex
+     json_set_alloc_funcs
++    json_set_alloc_funcs2
+     json_get_alloc_funcs
++    json_get_alloc_funcs2
+     jansson_version_str
+     jansson_version_cmp
+ 
+diff --git a/src/jansson.h b/src/jansson.h
+index eaf53bdab81b37eba3e14a9194ea10e17194022f..868957a2b5c277e7364e28ce5ab4f6cdf40b58af 100644
+--- a/src/jansson.h
++++ b/src/jansson.h
+@@ -402,11 +402,17 @@ int json_dump_callback(const json_t *json, json_dump_callback_t callback, void *
+ /* custom memory allocation */
+ 
+ typedef void *(*json_malloc_t)(size_t);
++typedef void *(*json_realloc_t)(void *, size_t);
+ typedef void (*json_free_t)(void *);
+ 
+ void json_set_alloc_funcs(json_malloc_t malloc_fn, json_free_t free_fn);
+ void json_get_alloc_funcs(json_malloc_t *malloc_fn, json_free_t *free_fn);
+ 
++void json_set_alloc_funcs2(json_malloc_t malloc_fn, json_realloc_t realloc_fn,
++                           json_free_t free_fn);
++void json_get_alloc_funcs2(json_malloc_t *malloc_fn, json_realloc_t *realloc_fn,
++                           json_free_t *free_fn);
++
+ /* runtime version checking */
+ 
+ const char *jansson_version_str(void);
+diff --git a/src/jansson_private.h b/src/jansson_private.h
+index ea2593cde50b4ba03a0e795b1047df6f4edc61ac..63c7c8ad78133bb0172274e07362ac972e2e03d2 100644
+--- a/src/jansson_private.h
++++ b/src/jansson_private.h
+@@ -83,6 +83,8 @@ int jsonp_dtostr(char *buffer, size_t size, double value, int prec);
+ 
+ /* Wrappers for custom memory functions */
+ void *jsonp_malloc(size_t size) JANSSON_ATTRS((warn_unused_result));
++void *jsonp_realloc(void *ptr, size_t originalSize, size_t newSize)
++    JANSSON_ATTRS((warn_unused_result));
+ void jsonp_free(void *ptr);
+ char *jsonp_strndup(const char *str, size_t length) JANSSON_ATTRS((warn_unused_result));
+ char *jsonp_strdup(const char *str) JANSSON_ATTRS((warn_unused_result));
+diff --git a/src/memory.c b/src/memory.c
+index 2733035afbe2c278b6d8e0e3430d057d4361673d..70ee8cd9fa7d537453bdbc7a4870c02c79b0c787 100644
+--- a/src/memory.c
++++ b/src/memory.c
+@@ -14,10 +14,12 @@
+ 
+ /* C89 allows these to be macros */
+ #undef malloc
++#undef realloc
+ #undef free
+ 
+ /* memory function pointers */
+ static json_malloc_t do_malloc = malloc;
++static json_realloc_t do_realloc = realloc;
+ static json_free_t do_free = free;
+ 
+ void *jsonp_malloc(size_t size) {
+@@ -34,6 +36,31 @@ void jsonp_free(void *ptr) {
+     (*do_free)(ptr);
+ }
+ 
++void *jsonp_realloc(void *ptr, size_t originalSize, size_t newSize) {
++    void *newMemory;
++
++    if (do_realloc)
++        return (*do_realloc)(ptr, newSize);
++
++    // realloc emulation using malloc and free
++    if (newSize == 0) {
++        if (ptr != NULL)
++            (*do_free)(ptr);
++
++        return NULL;
++    } else {
++        newMemory = (*do_malloc)(newSize);
++
++        if ((newMemory != NULL) && (ptr != NULL)) {
++            memcpy(newMemory, ptr, (originalSize < newSize) ? originalSize : newSize);
++
++            (*do_free)(ptr);
++        }
++
++        return newMemory;
++    }
++}
++
+ char *jsonp_strdup(const char *str) { return jsonp_strndup(str, strlen(str)); }
+ 
+ char *jsonp_strndup(const char *str, size_t len) {
+@@ -50,6 +77,14 @@ char *jsonp_strndup(const char *str, size_t len) {
+ 
+ void json_set_alloc_funcs(json_malloc_t malloc_fn, json_free_t free_fn) {
+     do_malloc = malloc_fn;
++    do_realloc = NULL;
++    do_free = free_fn;
++}
++
++void json_set_alloc_funcs2(json_malloc_t malloc_fn, json_realloc_t realloc_fn,
++                           json_free_t free_fn) {
++    do_malloc = malloc_fn;
++    do_realloc = realloc_fn;
+     do_free = free_fn;
+ }
+ 
+@@ -59,3 +94,12 @@ void json_get_alloc_funcs(json_malloc_t *malloc_fn, json_free_t *free_fn) {
+     if (free_fn)
+         *free_fn = do_free;
+ }
++void json_get_alloc_funcs2(json_malloc_t *malloc_fn, json_realloc_t *realloc_fn,
++                           json_free_t *free_fn) {
++    if (malloc_fn)
++        *malloc_fn = do_malloc;
++    if (realloc_fn)
++        *realloc_fn = do_realloc;
++    if (free_fn)
++        *free_fn = do_free;
++}
+diff --git a/src/strbuffer.c b/src/strbuffer.c
+index 1d82cba6de007cd49dbde313a487f289786c69ef..79708b67c35b5079212c4d2ac7eb744109ea3784 100644
+--- a/src/strbuffer.c
++++ b/src/strbuffer.c
+@@ -70,13 +70,10 @@ int strbuffer_append_bytes(strbuffer_t *strbuff, const char *data, size_t size)
+ 
+         new_size = max(strbuff->size * STRBUFFER_FACTOR, strbuff->length + size + 1);
+ 
+-        new_value = jsonp_malloc(new_size);
++        new_value = jsonp_realloc(strbuff->value, strbuff->size, new_size);
+         if (!new_value)
+             return -1;
+ 
+-        memcpy(new_value, strbuff->value, strbuff->length);
+-
+-        jsonp_free(strbuff->value);
+         strbuff->value = new_value;
+         strbuff->size = new_size;
+     }
+diff --git a/src/value.c b/src/value.c
+index d5a11fe518f5f9f753ad341eb86eb6d95be6c7a6..bb43272632a9a81a65664747686b80673e84e604 100644
+--- a/src/value.c
++++ b/src/value.c
+@@ -507,7 +507,7 @@ static void array_copy(json_t **dest, size_t dpos, json_t **src, size_t spos,
+     memcpy(&dest[dpos], &src[spos], count * sizeof(json_t *));
+ }
+ 
+-static json_t **json_array_grow(json_array_t *array, size_t amount, int copy) {
++static json_t **json_array_grow(json_array_t *array, size_t amount) {
+     size_t new_size;
+     json_t **old_table, **new_table;
+ 
+@@ -517,20 +517,15 @@ static json_t **json_array_grow(json_array_t *array, size_t amount, int copy) {
+     old_table = array->table;
+ 
+     new_size = max(array->size + amount, array->size * 2);
+-    new_table = jsonp_malloc(new_size * sizeof(json_t *));
++    new_table = jsonp_realloc(old_table, array->size * sizeof(json_t *),
++                              new_size * sizeof(json_t *));
+     if (!new_table)
+         return NULL;
+ 
+     array->size = new_size;
+     array->table = new_table;
+ 
+-    if (copy) {
+-        array_copy(array->table, 0, old_table, 0, array->entries);
+-        jsonp_free(old_table);
+-        return array->table;
+-    }
+-
+-    return old_table;
++    return array->table;
+ }
+ 
+ int json_array_append_new(json_t *json, json_t *value) {
+@@ -545,7 +540,7 @@ int json_array_append_new(json_t *json, json_t *value) {
+     }
+     array = json_to_array(json);
+ 
+-    if (!json_array_grow(array, 1, 1)) {
++    if (!json_array_grow(array, 1)) {
+         json_decref(value);
+         return -1;
+     }
+@@ -558,7 +553,6 @@ int json_array_append_new(json_t *json, json_t *value) {
+ 
+ int json_array_insert_new(json_t *json, size_t index, json_t *value) {
+     json_array_t *array;
+-    json_t **old_table;
+ 
+     if (!value)
+         return -1;
+@@ -574,17 +568,11 @@ int json_array_insert_new(json_t *json, size_t index, json_t *value) {
+         return -1;
+     }
+ 
+-    old_table = json_array_grow(array, 1, 0);
+-    if (!old_table) {
++    if (!json_array_grow(array, 1)) {
+         json_decref(value);
+         return -1;
+     }
+-
+-    if (old_table != array->table) {
+-        array_copy(array->table, 0, old_table, 0, index);
+-        array_copy(array->table, index + 1, old_table, index, array->entries - index);
+-        jsonp_free(old_table);
+-    } else
++    if (index != array->entries)
+         array_move(array, index + 1, index, array->entries - index);
+ 
+     array->table[index] = value;
+@@ -638,7 +626,7 @@ int json_array_extend(json_t *json, json_t *other_json) {
+     array = json_to_array(json);
+     other = json_to_array(other_json);
+ 
+-    if (!json_array_grow(array, other->entries, 1))
++    if (!json_array_grow(array, other->entries))
+         return -1;
+ 
+     for (i = 0; i < other->entries; i++)
+diff --git a/test/.gitignore b/test/.gitignore
+index 93cc8da4ea092f09f9eb7fed0d4987b2a12d177c..04b38a0d9ac9b48b3b4b52ebc624b16ed145ee61 100644
+--- a/test/.gitignore
++++ b/test/.gitignore
+@@ -2,6 +2,7 @@ logs
+ bin/json_process
+ suites/api/test_array
+ suites/api/test_chaos
++suites/api/test_chaos_realloc
+ suites/api/test_copy
+ suites/api/test_cpp
+ suites/api/test_dump
+@@ -12,6 +13,7 @@ suites/api/test_load
+ suites/api/test_load_callback
+ suites/api/test_loadb
+ suites/api/test_memory_funcs
++suites/api/test_memory_funcs_realloc
+ suites/api/test_number
+ suites/api/test_object
+ suites/api/test_pack
+diff --git a/test/suites/api/Makefile.am b/test/suites/api/Makefile.am
+index 2bc638b82ed78b4cd79f4887b83ea8a77ab94fd1..51ddce0aff9746d03143b667f614beab2a73caa6 100644
+--- a/test/suites/api/Makefile.am
++++ b/test/suites/api/Makefile.am
+@@ -3,6 +3,7 @@ EXTRA_DIST = run check-exports
+ check_PROGRAMS = \
+ 	test_array \
+ 	test_chaos \
++	test_chaos_realloc \
+ 	test_copy \
+ 	test_dump \
+ 	test_dump_callback \
+@@ -12,6 +13,7 @@ check_PROGRAMS = \
+ 	test_load_callback \
+ 	test_loadb \
+ 	test_memory_funcs \
++	test_memory_funcs_realloc \
+ 	test_number \
+ 	test_object \
+ 	test_pack \
+@@ -22,6 +24,7 @@ check_PROGRAMS = \
+ 
+ test_array_SOURCES = test_array.c util.h
+ test_chaos_SOURCES = test_chaos.c util.h
++test_chaos_realloc_SOURCES = test_chaos_realloc.c util.h
+ test_copy_SOURCES = test_copy.c util.h
+ test_dump_SOURCES = test_dump.c util.h
+ test_dump_callback_SOURCES = test_dump_callback.c util.h
+@@ -29,6 +32,7 @@ test_fixed_size_SOURCES = test_fixed_size.c util.h
+ test_load_SOURCES = test_load.c util.h
+ test_loadb_SOURCES = test_loadb.c util.h
+ test_memory_funcs_SOURCES = test_memory_funcs.c util.h
++test_memory_funcs_realloc_SOURCES = test_memory_funcs_realloc.c util.h
+ test_number_SOURCES = test_number.c util.h
+ test_object_SOURCES = test_object.c util.h
+ test_pack_SOURCES = test_pack.c util.h
+diff --git a/test/suites/api/test_chaos_realloc.c b/test/suites/api/test_chaos_realloc.c
+new file mode 100644
+index 0000000000000000000000000000000000000000..0254119dd3325ff3c8d9f8f630d682e71320e9ca
+--- /dev/null
++++ b/test/suites/api/test_chaos_realloc.c
+@@ -0,0 +1,180 @@
++#ifndef _GNU_SOURCE
++#define _GNU_SOURCE
++#endif
++
++#include "util.h"
++#include <jansson.h>
++#include <stdio.h>
++#include <string.h>
++
++static int chaos_pos = 0;
++static int chaos_fail = 0;
++#define CHAOS_MAX_FAILURE 200
++
++void *chaos_malloc(size_t size) {
++    if (chaos_pos == chaos_fail)
++        return NULL;
++
++    chaos_pos++;
++
++    return malloc(size);
++}
++
++void *chaos_realloc(void *ptr, size_t size) {
++    if (chaos_pos == chaos_fail) {
++        return NULL;
++    }
++
++    chaos_pos++;
++
++    return realloc(ptr, size);
++}
++
++void chaos_free(void *obj) { free(obj); }
++
++/* Test all potential allocation failures. */
++#define chaos_loop(condition, code, cleanup)                                             \
++    {                                                                                    \
++        chaos_pos = chaos_fail = 0;                                                      \
++        while (condition) {                                                              \
++            if (chaos_fail > CHAOS_MAX_FAILURE)                                          \
++                fail("too many chaos failures");                                         \
++            code chaos_pos = 0;                                                          \
++            chaos_fail++;                                                                \
++        }                                                                                \
++        cleanup                                                                          \
++    }
++
++#define chaos_loop_new_value(json, initcall)                                             \
++    chaos_loop(!json, json = initcall;, json_decref(json); json = NULL;)
++
++int test_unpack() {
++    int ret = -1;
++    int v1;
++    int v2;
++    json_error_t error;
++    json_t *root = json_pack("{s:i, s:i, s:i, s:i}", "n1", 1, "n2", 2, "n3", 3, "n4", 4);
++
++    if (!root)
++        return -1;
++
++    if (!json_unpack_ex(root, &error, JSON_STRICT, "{s:i, s:i}", "n1", &v1, "n2", &v2))
++        fail("Unexpected success");
++
++    if (json_error_code(&error) != json_error_end_of_input_expected) {
++        if (json_error_code(&error) != json_error_out_of_memory)
++            fail("Unexpected error code");
++
++        goto out;
++    }
++
++    if (strcmp(error.text, "2 object item(s) left unpacked: n3, n4"))
++        goto out;
++
++    ret = 0;
++
++out:
++    json_decref(root);
++    return ret;
++}
++
++int dump_chaos_callback(const char *buffer, size_t size, void *data) {
++    json_t *obj = json_object();
++
++    (void)buffer;
++    (void)size;
++    (void)data;
++
++    if (!obj)
++        return -1;
++
++    json_decref(obj);
++
++    return 0;
++}
++
++static void test_chaos_realloc() {
++    json_malloc_t orig_malloc;
++    json_realloc_t orig_realloc;
++    json_free_t orig_free;
++    json_t *json = NULL;
++    json_t *obj = json_object();
++    json_t *arr1 = json_array();
++    json_t *arr2 = json_array();
++    json_t *txt = json_string("test");
++    json_t *intnum = json_integer(1);
++    json_t *dblnum = json_real(0.5);
++    char *dumptxt = NULL;
++    json_t *dumpobj = json_pack("{s:[iiis], s:s}", "key1", 1, 2, 3, "txt", "key2", "v2");
++    int keyno;
++
++    if (!obj || !arr1 || !arr2 || !txt || !intnum || !dblnum || !dumpobj)
++        fail("failed to allocate basic objects");
++
++    json_get_alloc_funcs2(&orig_malloc, &orig_realloc, &orig_free);
++    json_set_alloc_funcs2(chaos_malloc, chaos_realloc, chaos_free);
++
++    chaos_loop_new_value(json, json_pack("{s:s}", "key", "value"));
++    chaos_loop_new_value(json, json_pack("{s:[]}", "key"));
++    chaos_loop_new_value(json, json_pack("[biIf]", 1, 1, (json_int_t)1, 1.0));
++    chaos_loop_new_value(json, json_pack("[s*,s*]", "v1", "v2"));
++    chaos_loop_new_value(json, json_pack("o", json_incref(txt)));
++    chaos_loop_new_value(json, json_pack("O", txt));
++    chaos_loop_new_value(json, json_pack("s++", "a", "long string to force realloc",
++                                         "another long string to force yet another "
++                                         "reallocation of the string because "
++                                         "that's what we are testing."));
++
++    chaos_loop(test_unpack(), , );
++
++    chaos_loop(json_dump_callback(dumpobj, dump_chaos_callback, NULL, JSON_INDENT(1)),
++               , );
++    chaos_loop(json_dump_callback(dumpobj, dump_chaos_callback, NULL,
++                                  JSON_INDENT(1) | JSON_SORT_KEYS),
++               , );
++    chaos_loop(!dumptxt, dumptxt = json_dumps(dumpobj, JSON_COMPACT);, free(dumptxt);
++               dumptxt = NULL;);
++
++    chaos_loop_new_value(json, json_copy(obj));
++    chaos_loop_new_value(json, json_deep_copy(obj));
++
++    chaos_loop_new_value(json, json_copy(arr1));
++    chaos_loop_new_value(json, json_deep_copy(arr1));
++
++    chaos_loop_new_value(json, json_copy(txt));
++    chaos_loop_new_value(json, json_copy(intnum));
++    chaos_loop_new_value(json, json_copy(dblnum));
++
++#define JSON_LOAD_TXT "{\"n\":[1,2,3,4,5,6,7,8,9,10]}"
++    chaos_loop_new_value(json, json_loads(JSON_LOAD_TXT, 0, NULL));
++    chaos_loop_new_value(json, json_loadb(JSON_LOAD_TXT, strlen(JSON_LOAD_TXT), 0, NULL));
++
++    chaos_loop_new_value(json, json_sprintf("%s", "string"));
++
++    for (keyno = 0; keyno < 100; ++keyno) {
++#if !defined(_MSC_VER) || _MSC_VER >= 1900
++        /* Skip this test on old Windows compilers. */
++        char testkey[10];
++
++        snprintf(testkey, sizeof(testkey), "test%d", keyno);
++        chaos_loop(json_object_set_new_nocheck(obj, testkey, json_object()), , );
++#endif
++        chaos_loop(json_array_append_new(arr1, json_null()), , );
++        chaos_loop(json_array_insert_new(arr2, 0, json_null()), , );
++    }
++
++    chaos_loop(json_array_extend(arr1, arr2), , );
++    chaos_loop(json_string_set_nocheck(txt, "test"), , );
++
++    json_set_alloc_funcs2(orig_malloc, orig_realloc, orig_free);
++
++    json_decref(obj);
++    json_decref(arr1);
++    json_decref(arr2);
++    json_decref(txt);
++    json_decref(intnum);
++    json_decref(dblnum);
++    json_decref(dumpobj);
++}
++
++static void run_tests() { test_chaos_realloc(); }
+diff --git a/test/suites/api/test_memory_funcs.c b/test/suites/api/test_memory_funcs.c
+index 4fd6166547bb082ba2073c30e4eabb857e718dc7..1759adc9c51072718985d7107ef45039e182a0ac 100644
+--- a/test/suites/api/test_memory_funcs.c
++++ b/test/suites/api/test_memory_funcs.c
+@@ -83,6 +83,8 @@ static void test_oom() {
+ static void *secure_malloc(size_t size) {
+     /* Store the memory area size in the beginning of the block */
+     void *ptr = malloc(size + 8);
++    if (!ptr)
++        return NULL;
+     *((size_t *)ptr) = size;
+     return (char *)ptr + 8;
+ }
+diff --git a/test/suites/api/test_memory_funcs_realloc.c b/test/suites/api/test_memory_funcs_realloc.c
+new file mode 100644
+index 0000000000000000000000000000000000000000..91ad411e5a216978adf5e6859e5750f034cf38a4
+--- /dev/null
++++ b/test/suites/api/test_memory_funcs_realloc.c
+@@ -0,0 +1,142 @@
++#include <jansson.h>
++#include <string.h>
++
++#include "util.h"
++
++static int malloc_called = 0;
++static int realloc_called = 0;
++static int free_called = 0;
++static size_t malloc_used = 0;
++
++/* helpers */
++static void create_and_free_complex_object() {
++    json_t *obj;
++
++    obj = json_pack("{s:i,s:n,s:b,s:b,s:{s:s},s:[i,i,i]}", "foo", 42, "bar", "baz", 1,
++                    "qux", 0, "alice", "bar", "baz", "bob", 9, 8, 7);
++
++    json_decref(obj);
++}
++
++static void create_and_free_object_with_oom() {
++    int i;
++    char key[4];
++    json_t *obj = json_object();
++
++    for (i = 0; i < 10; i++) {
++        snprintf(key, sizeof key, "%d", i);
++        json_object_set_new(obj, key, json_integer(i));
++    }
++
++    json_decref(obj);
++}
++
++static void *my_malloc(size_t size) {
++    malloc_called = 1;
++    return malloc(size);
++}
++
++static void my_free(void *ptr) {
++    free_called = 1;
++    free(ptr);
++}
++
++static void *my_realloc(void *ptr, size_t size) {
++    realloc_called = 1;
++    return realloc(ptr, size);
++}
++
++static void test_simple2() {
++    json_malloc_t mfunc = NULL;
++    json_realloc_t rfunc = NULL;
++    json_free_t ffunc = NULL;
++
++    json_set_alloc_funcs2(my_malloc, my_realloc, my_free);
++    json_get_alloc_funcs2(&mfunc, &rfunc, &ffunc);
++    create_and_free_complex_object();
++
++    if (malloc_called != 1 || free_called != 1 || mfunc != my_malloc ||
++        rfunc != my_realloc || ffunc != my_free)
++        fail("Custom allocation failed");
++}
++
++static void *oom_malloc(size_t size) {
++    if (malloc_used + size > 800)
++        return NULL;
++
++    malloc_used += size;
++    return malloc(size);
++}
++
++static void oom_free(void *ptr) {
++    free_called++;
++    free(ptr);
++}
++
++static void *oom_realloc(void *ptr, size_t size) {
++    if (malloc_used + size > 800) {
++        return NULL;
++    }
++
++    malloc_used += size;
++    return realloc(ptr, size);
++}
++
++static void test_oom2() {
++    free_called = 0;
++    malloc_used = 0;
++    json_set_alloc_funcs2(oom_malloc, oom_realloc, oom_free);
++    create_and_free_object_with_oom();
++
++    if (free_called == 0)
++        fail("Allocation with OOM failed");
++}
++
++/*
++  Test the secure memory functions code given in the API reference
++  documentation, but by using plain memset instead of
++  guaranteed_memset().
++*/
++
++static void *secure_malloc(size_t size) {
++    /* Store the memory area size in the beginning of the block */
++    void *ptr = malloc(size + 8);
++    if (!ptr)
++        return NULL;
++    *((size_t *)ptr) = size;
++    return (char *)ptr + 8;
++}
++
++static void *secure_realloc(void *ptr, size_t size) {
++    /* Store the memory area size in the beginning of the block */
++    ptr = realloc(ptr, size + 8);
++    *((size_t *)ptr) = size;
++    return (char *)ptr + 8;
++}
++
++static void secure_free(void *ptr) {
++    size_t size;
++
++    ptr = (char *)ptr - 8;
++    size = *((size_t *)ptr);
++
++    /*guaranteed_*/ memset(ptr, 0, size + 8);
++    free(ptr);
++}
++
++static void test_secure_funcs2(void) {
++    json_set_alloc_funcs2(secure_malloc, secure_realloc, secure_free);
++    create_and_free_complex_object();
++}
++
++static void test_bad_args2(void) {
++    /* The result of this test is not crashing. */
++    json_get_alloc_funcs2(NULL, NULL, NULL);
++}
++
++static void run_tests() {
++    test_simple2();
++    test_secure_funcs2();
++    test_oom2();
++    test_bad_args2();
++}

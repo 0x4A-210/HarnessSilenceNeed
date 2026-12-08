@@ -1,0 +1,92 @@
+diff --git a/expat/lib/xmlparse.c b/expat/lib/xmlparse.c
+index a18264bc120db1c040afdba6068584e3e53ba165..eb11e85fac1117ca153d8b95ddfac071dbba40d2 100644
+--- a/expat/lib/xmlparse.c
++++ b/expat/lib/xmlparse.c
+@@ -2438,7 +2438,45 @@ XML_Parse64(XML_Parser parser, const char *s, size_t len, XML_Bool isFinal) {
+ #endif
+ 
+     if (parser->m_errorCode != XML_ERROR_NONE) {
+-      parser->m_eventEndPtr = parser->m_eventPtr;
++      // Do we need to rescue `parser->m_eventPtr`?
++      // It cannot continue pointing into `s` after the call because we have
++      // no guarantee that that that buffer lives on.
++      //
++      // Note: The `uintptr_t` casts intend to address `6.5.8 Relational
++      //       operators` of C99 that says that comparison of pointers that do
++      //       not point into the same array object is undefined behavior.
++      if (parser->m_eventPtr && (uintptr_t)parser->m_eventPtr >= (uintptr_t)s
++          && (uintptr_t)parser->m_eventPtr <= (uintptr_t)(s + len)) {
++        const size_t rewindBy = s + len - parser->m_eventPtr;
++
++        XmlUpdatePosition(parser->m_encoding, parser->m_positionPtr,
++                          parser->m_eventPtr, &parser->m_position);
++        parser->m_positionPtr = parser->m_eventPtr;
++
++        // Ensure presence of a buffer so that we can point `parser->m_eventPtr`
++        // into it to avoid `parser->m_eventPtr == NULL`.
++        if (! parser->m_buffer) {
++          const enum XML_Error errorCodeBackup = parser->m_errorCode;
++          if (! internalGetBuffer64(parser, 1)) {
++            // NOTE: parser->m_errorCode has already been set by
++            //       XML_GetBuffer().
++            parser->m_errorCode = errorCodeBackup;
++            parser->m_eventPtr = parser->m_eventEndPtr = NULL;
++            parser->m_processor = errorProcessor;
++            return XML_STATUS_ERROR;
++          }
++        }
++        assert(parser->m_buffer != NULL);
++
++        parser->m_eventPtr = parser->m_eventEndPtr = parser->m_bufferPtr;
++        parser->m_positionPtr = parser->m_eventPtr;
++        parser->m_parseEndPtr = parser->m_eventPtr;
++        // To make `XML_GetCurrentByteIndex64` work:
++        parser->m_parseEndByteIndex -= rewindBy;
++      } else {
++        parser->m_eventPtr = parser->m_eventEndPtr = NULL;
++        parser->m_positionPtr = NULL;
++      }
+       parser->m_processor = errorProcessor;
+       return XML_STATUS_ERROR;
+     }
+diff --git a/expat/tests/basic_tests.c b/expat/tests/basic_tests.c
+index ffcd3e1e0d8268d58b43afded3ddc39816ebdb11..a4090874f5749cfd515690e322c34134111968c3 100644
+--- a/expat/tests/basic_tests.c
++++ b/expat/tests/basic_tests.c
+@@ -7322,6 +7322,28 @@ START_TEST(test_eventptr_fresh) {
+ }
+ END_TEST
+ 
++// Test idea by Ion Tereshenko
++START_TEST(test_eventptr_after_initial_error_parse) {
++  const char *const doc = "<unclosed>";
++  const size_t docLen = strlen(doc);
++  char *const buffer = malloc(docLen);
++  assert_true(buffer != NULL);
++  memcpy(buffer, doc, docLen);
++
++  XML_Parser parser = XML_ParserCreate(NULL);
++
++  assert_true(
++      XML_Parse64_SINGLE_BYTES(parser, buffer, docLen, /*isFinal=*/XML_TRUE)
++      == XML_STATUS_ERROR);
++  free(buffer);
++
++  assert_true(XML_GetCurrentLineNumber64(parser) == 1);
++  assert_true(XML_GetCurrentColumnNumber64(parser) == docLen);
++
++  XML_ParserFree(parser);
++}
++END_TEST
++
+ START_TEST(test_bypass_heuristic_when_close_to_bufsize) {
+   if (g_chunkSize != 0) {
+     // this test does not use SINGLE_BYTES, because it depends on very precise
+@@ -7855,6 +7877,7 @@ make_basic_test_case(Suite *s) {
+   tcase_add_test(tc_basic,
+                  test_eventptr_after_nonerror_parse_nonfinal_without_suspend);
+   tcase_add_test(tc_basic, test_eventptr_fresh);
++  tcase_add_test(tc_basic, test_eventptr_after_initial_error_parse);
+   tcase_add_test(tc_basic, test_bypass_heuristic_when_close_to_bufsize);
+   tcase_add_test(tc_basic, test_varying_buffer_fills);
+ }
