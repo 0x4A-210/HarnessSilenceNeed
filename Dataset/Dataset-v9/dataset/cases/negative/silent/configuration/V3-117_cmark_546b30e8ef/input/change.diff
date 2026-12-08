@@ -1,0 +1,85 @@
+diff --git a/api_test/main.c b/api_test/main.c
+index 7e32ee79bd5ad7371f3510a114abcc5faa866704..fcf0e8b1f2e4e6906ffc85ba553ff85730f342ce 100644
+--- a/api_test/main.c
++++ b/api_test/main.c
+@@ -606,6 +606,16 @@ static void render_xml(test_batch_runner *runner) {
+          "render first paragraph with source pos");
+   free(xml);
+   cmark_node_free(doc);
++
++  cmark_node *link = cmark_node_new(CMARK_NODE_LINK);
++  cmark_node_set_title(link, "a\nb\tc\rd & \"");
++  xml = cmark_render_xml(link, CMARK_OPT_DEFAULT);
++  STR_EQ(runner, xml, "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
++                      "<!DOCTYPE document SYSTEM \"CommonMark.dtd\">\n"
++                      "<link destination=\"\" title=\"a&#10;b&#9;c&#13;d &amp; &quot;\" />\n",
++         "preserve whitespace in XML attributes");
++  free(xml);
++  cmark_node_free(link);
+ }
+ 
+ static void render_man(test_batch_runner *runner) {
+diff --git a/src/xml.c b/src/xml.c
+index 2ca2de82ceaba11c946adc86571a60d05d1be221..319af1ea58b942033a0671bd245d6f14cc041eb6 100644
+--- a/src/xml.c
++++ b/src/xml.c
+@@ -15,7 +15,7 @@
+ 
+ // C0 control characters, U+FFFE and U+FFF aren't allowed in XML.
+ static const char XML_ESCAPE_TABLE[256] = {
+-    /* 0x00 */ 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 0, 1, 1, 0, 1, 1,
++    /* 0x00 */ 1, 1, 1, 1, 1, 1, 1, 1, 1, 6, 7, 1, 1, 8, 1, 1,
+     /* 0x10 */ 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+     /* 0x20 */ 0, 0, 2, 0, 0, 0, 3, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+     /* 0x30 */ 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 4, 0, 5, 0,
+@@ -37,11 +37,11 @@ static const char XML_ESCAPE_TABLE[256] = {
+ #define UTF8_REPL "\xEF\xBF\xBD"
+ 
+ static const char *XML_ESCAPES[] = {
+-  "", UTF8_REPL, "&quot;", "&amp;", "&lt;", "&gt;"
++  "", UTF8_REPL, "&quot;", "&amp;", "&lt;", "&gt;", "&#9;", "&#10;", "&#13;"
+ };
+ 
+ static void escape_xml(cmark_strbuf *ob, const unsigned char *src,
+-                       bufsize_t size) {
++                       bufsize_t size, bool attribute) {
+   bufsize_t i = 0, org, esc = 0;
+ 
+   while (i < size) {
+@@ -64,6 +64,9 @@ static void escape_xml(cmark_strbuf *ob, const unsigned char *src,
+       } else {
+         cmark_strbuf_putc(ob, src[i]);
+       }
++    } else if (esc >= 6 && !attribute) {
++      // Whitespace must be escaped in attributes (XML 1.0 section 3.3.3).
++      cmark_strbuf_putc(ob, src[i]);
+     } else {
+       cmark_strbuf_puts(ob, XML_ESCAPES[esc]);
+     }
+@@ -74,7 +77,7 @@ static void escape_xml(cmark_strbuf *ob, const unsigned char *src,
+ 
+ static void escape_xml_str(cmark_strbuf *dest, const unsigned char *source) {
+   if (source)
+-    escape_xml(dest, source, (bufsize_t)strlen((char *)source));
++    escape_xml(dest, source, (bufsize_t)strlen((char *)source), true);
+ }
+ 
+ struct render_state {
+@@ -120,7 +123,7 @@ static int S_render_node(cmark_node *node, cmark_event_type ev_type,
+     case CMARK_NODE_HTML_BLOCK:
+     case CMARK_NODE_HTML_INLINE:
+       cmark_strbuf_puts(xml, " xml:space=\"preserve\">");
+-      escape_xml(xml, node->data, node->len);
++      escape_xml(xml, node->data, node->len, false);
+       cmark_strbuf_puts(xml, "</");
+       cmark_strbuf_puts(xml, cmark_node_get_type_string(node));
+       literal = true;
+@@ -160,7 +163,7 @@ static int S_render_node(cmark_node *node, cmark_event_type ev_type,
+         cmark_strbuf_putc(xml, '"');
+       }
+       cmark_strbuf_puts(xml, " xml:space=\"preserve\">");
+-      escape_xml(xml, node->data, node->len);
++      escape_xml(xml, node->data, node->len, false);
+       cmark_strbuf_puts(xml, "</");
+       cmark_strbuf_puts(xml, cmark_node_get_type_string(node));
+       literal = true;

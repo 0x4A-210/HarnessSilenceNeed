@@ -1,0 +1,173 @@
+diff --git a/CHANGELOG b/CHANGELOG
+index eb46d7118720a082d76474380cdbe4fd33c7fd2e..17e09aae2f016ee64730cc138ba4844fd0262999 100644
+--- a/CHANGELOG
++++ b/CHANGELOG
+@@ -1,4 +1,5 @@
+ v1.6.0 (Dec 2025)
++fix: on a static DCtx, `ZSTD_DCtx_loadDictionary()` and `ZSTD_DCtx_refPrefix()` now return `ZSTD_error_memory_allocation` for nonempty dictionaries and prefixes instead of allocating and leaking an internal DDict
+ api: legacy format support is now disabled by default
+ build: `ZSTD_LEGACY_SUPPORT` defaults to `0` in Makefile and CMake
+ 
+diff --git a/lib/decompress/zstd_decompress.c b/lib/decompress/zstd_decompress.c
+index e27a968097160e75356015b334b6b333660e5cff..44b8597aa815b2e5f04d7094abd85ffc35fb37ec 100644
+--- a/lib/decompress/zstd_decompress.c
++++ b/lib/decompress/zstd_decompress.c
+@@ -248,8 +248,9 @@ static void ZSTD_DCtx_resetParameters(ZSTD_DCtx* dctx)
+     dctx->maxBlockSizeParam = 0;
+ }
+ 
+-static void ZSTD_initDCtx_internal(ZSTD_DCtx* dctx)
++static void ZSTD_initDCtx_internal(ZSTD_DCtx* dctx, ZSTD_customMem customMem)
+ {
++    dctx->customMem   = customMem;
+     dctx->staticSize  = 0;
+     dctx->ddict       = NULL;
+     dctx->ddictLocal  = NULL;
+@@ -284,7 +285,7 @@ ZSTD_DCtx* ZSTD_initStaticDCtx(void *workspace, size_t workspaceSize)
+     if ((size_t)workspace & 7) return NULL;  /* 8-aligned */
+     if (workspaceSize < sizeof(ZSTD_DCtx)) return NULL;  /* minimum size */
+ 
+-    ZSTD_initDCtx_internal(dctx);
++    ZSTD_initDCtx_internal(dctx, ZSTD_defaultCMem);
+     dctx->staticSize = workspaceSize;
+     dctx->inBuff = (char*)(dctx+1);
+     return dctx;
+@@ -295,8 +296,7 @@ static ZSTD_DCtx* ZSTD_createDCtx_internal(ZSTD_customMem customMem) {
+ 
+     {   ZSTD_DCtx* const dctx = (ZSTD_DCtx*)ZSTD_customMalloc(sizeof(*dctx), customMem);
+         if (!dctx) return NULL;
+-        dctx->customMem = customMem;
+-        ZSTD_initDCtx_internal(dctx);
++        ZSTD_initDCtx_internal(dctx, customMem);
+         return dctx;
+     }
+ }
+@@ -1211,7 +1211,7 @@ size_t ZSTD_decompress(void* dst, size_t dstCapacity, const void* src, size_t sr
+     return regenSize;
+ #else   /* stack mode */
+     ZSTD_DCtx dctx;
+-    ZSTD_initDCtx_internal(&dctx);
++    ZSTD_initDCtx_internal(&dctx, ZSTD_defaultCMem);
+     return ZSTD_decompressDCtx(&dctx, dst, dstCapacity, src, srcSize);
+ #endif
+ }
+@@ -1704,6 +1704,8 @@ size_t ZSTD_DCtx_loadDictionary_advanced(ZSTD_DCtx* dctx,
+     RETURN_ERROR_IF(dctx->streamStage != zdss_init, stage_wrong, "");
+     ZSTD_clearDict(dctx);
+     if (dict && dictSize != 0) {
++        RETURN_ERROR_IF(dctx->staticSize, memory_allocation,
++                        "static DCtx can't allocate an internal DDict");
+         dctx->ddictLocal = ZSTD_createDDict_advanced(dict, dictSize, dictLoadMethod, dictContentType, dctx->customMem);
+         RETURN_ERROR_IF(dctx->ddictLocal == NULL, memory_allocation, "NULL pointer!");
+         dctx->ddict = dctx->ddictLocal;
+diff --git a/lib/zstd.h b/lib/zstd.h
+index b9e61217b9550182df36d128c2f054939cc63162..31e24771aecde4e0a6ceb9054df8e70462676319 100644
+--- a/lib/zstd.h
++++ b/lib/zstd.h
+@@ -1842,7 +1842,10 @@ ZSTDLIB_STATIC_API size_t ZSTD_estimateDDictSize(size_t dictSize, ZSTD_dictLoadM
+  *  Note 3 : cParams : use ZSTD_getCParams() to convert a compression level
+  *           into its associated cParams.
+  *  Limitation 1 : currently not compatible with internal dictionary creation, triggered by
+- *                 ZSTD_CCtx_loadDictionary(), ZSTD_initCStream_usingDict() or ZSTD_initDStream_usingDict().
++ *                 ZSTD_CCtx_loadDictionary(), ZSTD_DCtx_loadDictionary(), ZSTD_DCtx_refPrefix(),
++ *                 ZSTD_initCStream_usingDict() or ZSTD_initDStream_usingDict().
++ *                 For one-shot decompression, ZSTD_decompress_usingDict() needs no allocation.
++ *                 Otherwise, use ZSTD_initStaticDDict() + ZSTD_DCtx_refDDict().
+  *  Limitation 2 : static cctx currently not compatible with multi-threading.
+  *  Limitation 3 : static dctx is incompatible with legacy support.
+  */
+diff --git a/tests/fuzzer.c b/tests/fuzzer.c
+index 9f9e8a1c191fd593778997b571bc98e0116e1bef..0735e9ddbdedb3e7b12fee1297242ea9d71126dc 100644
+--- a/tests/fuzzer.c
++++ b/tests/fuzzer.c
+@@ -47,6 +47,7 @@
+ #include "pool.h"         /* POOL_sizeof */
+ #include "compress/hist.h" /* HIST_count_wksp */
+ #include "compress/zstd_compress_internal.h" /* ZSTD_get1BlockSummary */
++#include "decompress/zstd_decompress_internal.h" /* ZSTD_DCtx */
+ 
+ 
+ /*-************************************
+@@ -2856,6 +2857,82 @@ static int basicUnitTests(U32 const seed, double compressibility)
+     }
+     DISPLAYLEVEL(3, "OK \n");
+ 
++    DISPLAYLEVEL(3, "test%3i : static DCtx dictionary allocation : ", testNb++);
++    {
++        static const char dict[] = "static DCtx dictionary regression test";
++        size_t const dictSize = sizeof(dict);
++        size_t const dctxSize = ZSTD_estimateDCtxSize();
++        size_t const dstreamSize = ZSTD_estimateDStreamSize(1 KB);
++        size_t const ddictSize = ZSTD_estimateDDictSize(dictSize, ZSTD_dlm_byRef);
++        void* const workspace = malloc(dstreamSize);
++        void* const ddictWorkspace = malloc(ddictSize);
++        ZSTD_CCtx* const cctx = ZSTD_createCCtx();
++        const ZSTD_DDict* ddict;
++        char compressed[ZSTD_COMPRESSBOUND(sizeof(dict))];
++        char decoded[sizeof(dict)];
++        size_t compressedSize;
++        int fill;
++        int stream;
++        CHECK(workspace != NULL && ddictWorkspace != NULL && cctx != NULL);
++        ddict = ZSTD_initStaticDDict(ddictWorkspace, ddictSize, dict, dictSize,
++                                     ZSTD_dlm_byRef, ZSTD_dct_rawContent);
++        CHECK(ddict != NULL);
++        CHECK_VAR(compressedSize, ZSTD_compress_usingDict(cctx, compressed, sizeof(compressed),
++                                                         dict, dictSize, dict, dictSize, 1));
++        CHECK_Z(ZSTD_freeCCtx(cctx));
++
++        /* Both zeroed and reused workspaces must reject internal DDict
++         * creation without invoking an allocator. */
++        for (fill = 0; fill < 2; ++fill) {
++            for (stream = 0; stream < 2; ++stream) {
++                ZSTD_DCtx* dctx;
++                memset(workspace, fill ? 0xA5 : 0, dstreamSize);
++                dctx = stream ? ZSTD_initStaticDStream(workspace, dstreamSize)
++                              : ZSTD_initStaticDCtx(workspace, dctxSize);
++                CHECK(dctx != NULL);
++                CHECK_EQ(ZSTD_DCtx_loadDictionary(dctx, dict, dictSize), ERROR(memory_allocation));
++                CHECK_EQ(ZSTD_DCtx_loadDictionary_byReference(dctx, dict, dictSize), ERROR(memory_allocation));
++                CHECK_EQ(ZSTD_DCtx_loadDictionary_advanced(dctx, dict, dictSize, ZSTD_dlm_byCopy, ZSTD_dct_rawContent), ERROR(memory_allocation));
++                CHECK_EQ(ZSTD_DCtx_loadDictionary_advanced(dctx, dict, dictSize, ZSTD_dlm_byRef, ZSTD_dct_rawContent), ERROR(memory_allocation));
++                CHECK_EQ(ZSTD_DCtx_refPrefix(dctx, dict, dictSize), ERROR(memory_allocation));
++                CHECK_EQ(ZSTD_DCtx_refPrefix_advanced(dctx, dict, dictSize, ZSTD_dct_auto), ERROR(memory_allocation));
++                CHECK_EQ(ZSTD_initDStream_usingDict(dctx, dict, dictSize), ERROR(memory_allocation));
++                CHECK_EQ(dctx->customMem.customAlloc, NULL);
++                CHECK_EQ(dctx->customMem.customFree, NULL);
++                CHECK_EQ(dctx->customMem.opaque, NULL);
++
++                /* Clearing a dictionary does not allocate. */
++                CHECK_Z(ZSTD_DCtx_loadDictionary(dctx, NULL, dictSize));
++                CHECK_Z(ZSTD_DCtx_loadDictionary(dctx, dict, 0));
++                CHECK_Z(ZSTD_DCtx_loadDictionary_byReference(dctx, NULL, dictSize));
++                CHECK_Z(ZSTD_DCtx_loadDictionary_byReference(dctx, dict, 0));
++                CHECK_Z(ZSTD_DCtx_refPrefix(dctx, NULL, dictSize));
++                CHECK_Z(ZSTD_DCtx_refPrefix(dctx, dict, 0));
++                CHECK_Z(ZSTD_initDStream_usingDict(dctx, NULL, dictSize));
++                CHECK_Z(ZSTD_initDStream_usingDict(dctx, dict, 0));
++
++                /* A caller-owned DDict remains usable without allocation. */
++                CHECK_Z(ZSTD_DCtx_refDDict(dctx, ddict));
++                CHECK_EQ(ZSTD_decompressDCtx(dctx, decoded, sizeof(decoded), compressed, compressedSize), dictSize);
++                CHECK_EQ(memcmp(decoded, dict, dictSize), 0);
++                CHECK_Z(ZSTD_DCtx_reset(dctx, ZSTD_reset_session_and_parameters));
++                if (stream) {
++                    ZSTD_inBuffer input = { compressed, compressedSize, 0 };
++                    ZSTD_outBuffer output = { decoded, sizeof(decoded), 0 };
++                    CHECK_Z(ZSTD_initDStream_usingDDict(dctx, ddict));
++                    CHECK_EQ(ZSTD_decompressStream(dctx, &output, &input), 0);
++                    CHECK_EQ(input.pos, compressedSize);
++                    CHECK_EQ(output.pos, dictSize);
++                    CHECK_EQ(memcmp(decoded, dict, dictSize), 0);
++                }
++                CHECK_Z(ZSTD_DCtx_reset(dctx, ZSTD_reset_session_and_parameters));
++            }
++        }
++        free(ddictWorkspace);
++        free(workspace);
++    }
++    DISPLAYLEVEL(3, "OK \n");
++
+     /* Static CCtx tests */
+ #define STATIC_CCTX_LEVEL 4
+     DISPLAYLEVEL(3, "test%3i : create static CCtx for level %u : ", testNb++, STATIC_CCTX_LEVEL);

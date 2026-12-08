@@ -1,0 +1,137 @@
+diff --git a/CHANGELOG.md b/CHANGELOG.md
+index 7975f60c2fb4eadbfb51cffd335f947ed6299833..77d92b546b2e47dbd3d84d4da7551c744eeca894 100644
+--- a/CHANGELOG.md
++++ b/CHANGELOG.md
+@@ -5,6 +5,7 @@ Template:
+ Next
+ ---------------------
+ 
++- BREAKING: [Stop exporting the internal `_cbor_map_add_key` and `_cbor_map_add_value`](https://github.com/PJK/libcbor/pull/459) ([#458](https://github.com/PJK/libcbor/issues/458)); use `cbor_map_add` instead
+ - [Stop linking the math library](https://github.com/PJK/libcbor/pull/455)
+   - libcbor no longer calls `ldexp` ([#453](https://github.com/PJK/libcbor/pull/453)), so the build no longer checks for it or links `-lm` where `ldexp` is not in libc ([#169](https://github.com/PJK/libcbor/issues/169)). Code that relied on libcbor to pull in libm must link it itself
+ - [Declare copyright and license information in SPDX form, following the REUSE specification](https://github.com/PJK/libcbor/pull/452) ([#430](https://github.com/PJK/libcbor/issues/430))
+diff --git a/src/cbor/internal/builder_callbacks.c b/src/cbor/internal/builder_callbacks.c
+index 97b2560c61f6c26d7033ea4e2c3f11b0c1a94302..d5b718ca76403e62552b5f0ffbf2bb4f40e7b54d 100644
+--- a/src/cbor/internal/builder_callbacks.c
++++ b/src/cbor/internal/builder_callbacks.c
+@@ -15,6 +15,7 @@
+ #include "../maps.h"
+ #include "../strings.h"
+ #include "../tags.h"
++#include "map_utils.h"
+ #include "unicode.h"
+ 
+ // `_cbor_builder_append` takes ownership of `item`. If adding the item to
+diff --git a/src/cbor/internal/map_utils.h b/src/cbor/internal/map_utils.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..a7fa8f5467251a4218a8d032a486be49d9e25b3f
+--- /dev/null
++++ b/src/cbor/internal/map_utils.h
+@@ -0,0 +1,50 @@
++/*
++ * SPDX-FileCopyrightText: 2014-2026 Pavel Kalvoda <me@pavelkalvoda.com>
++ * SPDX-License-Identifier: MIT
++ */
++
++#ifndef LIBCBOR_MAP_UTILS_H
++#define LIBCBOR_MAP_UTILS_H
++
++#include "cbor/cbor_export.h"
++#include "cbor/common.h"
++
++#ifdef __cplusplus
++extern "C" {
++#endif
++
++/*
++ * Incremental map construction, used by #cbor_map_add and the decoder. The
++ * caller must pair every #_cbor_map_add_key with an #_cbor_map_add_value
++ * before the map is used otherwise. Not exported from the shared library.
++ */
++
++/** Add a key to the map
++ *
++ * Sets the value to `NULL`.
++ *
++ * @param item A map
++ * @param key The key. Its reference count will be increased by one.
++ * @return `true` on success, `false` if either reallocation failed or the
++ * preallocated storage is full
++ */
++_CBOR_NODISCARD CBOR_NO_EXPORT bool _cbor_map_add_key(cbor_item_t* item,
++                                                      cbor_item_t* key);
++
++/** Add a value to the map
++ *
++ * Sets the value of the key added by the immediately preceding
++ * #_cbor_map_add_key call.
++ *
++ * @param item A map whose last key has no value yet
++ * @param value The value. Its reference count will be increased by one.
++ * @return Always `true`
++ */
++_CBOR_NODISCARD CBOR_NO_EXPORT bool _cbor_map_add_value(cbor_item_t* item,
++                                                        cbor_item_t* value);
++
++#ifdef __cplusplus
++}
++#endif
++
++#endif  // LIBCBOR_MAP_UTILS_H
+diff --git a/src/cbor/maps.c b/src/cbor/maps.c
+index 96b7c50abc0bc990bc2126f7cc34542068adb2df..c38a601414aa7e56fa91effa7c8d5699d6fb0442 100644
+--- a/src/cbor/maps.c
++++ b/src/cbor/maps.c
+@@ -4,6 +4,7 @@
+  */
+ 
+ #include "maps.h"
++#include "internal/map_utils.h"
+ #include "internal/memory_utils.h"
+ 
+ size_t cbor_map_size(const cbor_item_t* item) {
+@@ -99,6 +100,9 @@ bool _cbor_map_add_key(cbor_item_t* item, cbor_item_t* key) {
+ 
+ bool _cbor_map_add_value(cbor_item_t* item, cbor_item_t* value) {
+   CBOR_ASSERT(cbor_isa_map(item));
++  // _cbor_map_add_key must have left a pair with no value yet
++  CBOR_ASSERT(cbor_map_size(item) > 0);
++  CBOR_ASSERT(cbor_map_handle(item)[cbor_map_size(item) - 1].value == NULL);
+   cbor_incref(value);
+   cbor_map_handle(item)[
+       /* Move one back since we are assuming _add_key (which increased the ptr)
+diff --git a/src/cbor/maps.h b/src/cbor/maps.h
+index e3790898d63603f87abeedbc3c02245460ac1eeb..ba632dff8227c37fc0607aa1455fb33023aab149 100644
+--- a/src/cbor/maps.h
++++ b/src/cbor/maps.h
+@@ -64,30 +64,6 @@ _CBOR_NODISCARD CBOR_EXPORT cbor_item_t* cbor_new_indefinite_map(void);
+ _CBOR_NODISCARD CBOR_EXPORT bool cbor_map_add(cbor_item_t* item,
+                                               struct cbor_pair pair);
+ 
+-/** Add a key to the map
+- *
+- * Sets the value to `NULL`. Internal API.
+- *
+- * @param item A map
+- * @param key The key, Its reference count will be be increased by one.
+- * @return `true` on success, `false` if either reallocation failed or the
+- * preallocated storage is full
+- */
+-_CBOR_NODISCARD CBOR_EXPORT bool _cbor_map_add_key(cbor_item_t* item,
+-                                                   cbor_item_t* key);
+-
+-/** Add a value to the map
+- *
+- * Assumes that #_cbor_map_add_key has been called. Internal API.
+- *
+- * @param item A map
+- * @param value The value. Its reference count will be be increased by one.
+- * @return `true` on success, `false` if either reallocation failed or the
+- * preallocated storage is full
+- */
+-_CBOR_NODISCARD CBOR_EXPORT bool _cbor_map_add_value(cbor_item_t* item,
+-                                                     cbor_item_t* value);
+-
+ /** Is this map definite?
+  *
+  * @param item A map

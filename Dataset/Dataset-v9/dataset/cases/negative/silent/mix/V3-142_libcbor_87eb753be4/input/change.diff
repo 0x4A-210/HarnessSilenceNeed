@@ -1,0 +1,128 @@
+diff --git a/CHANGELOG.md b/CHANGELOG.md
+index 64dcbf1919db211552eaeedb41789d4f92bcc86c..e402540749db69af7cc3f51572c618c47a0a2d70 100644
+--- a/CHANGELOG.md
++++ b/CHANGELOG.md
+@@ -5,6 +5,8 @@ Template:
+ Next
+ ---------------------
+ 
++- [Fix `cbor_encode_half` producing corrupted output for values outside the half-precision range](https://github.com/PJK/libcbor/pull/439) (by [afonsojanu](https://github.com/afonsojanu))
++  - Finite inputs with magnitude >= 65536 previously overflowed the 5-bit exponent field into the sign and mantissa bits, silently encoding an unrelated finite value or a NaN (e.g. `100000.0f` encoded as NaN, `1e30f` as `-12.6172`). Such values now saturate to signed infinity, consistent with `INFINITY` inputs
+ - ABI BREAKING: [Inline `cbor_incref` and `cbor_decref` fast paths](https://github.com/PJK/libcbor/pull/434)
+   - `cbor_incref` and `cbor_decref` are now `static inline` in `cbor/common.h`; the deallocation branch of `cbor_decref` moved into a new exported helper `_cbor_decref_free`. Source-compatible — same signatures and semantics — but the two symbols are no longer exported from the shared library, so binaries relying on their extern resolution (including `dlsym`) will fail to link against the new `.so`. Rebuilding against the updated headers is sufficient.
+ 
+diff --git a/src/cbor/encoding.c b/src/cbor/encoding.c
+index 53e27e41aa544e2827dfdbaa8fb5918c8c17fdf5..0f36bf7356d08a32f61b152f3a3912de988b85ea 100644
+--- a/src/cbor/encoding.c
++++ b/src/cbor/encoding.c
+@@ -177,6 +177,15 @@ size_t cbor_encode_half(float value, unsigned char* buffer,
+             ((uint16_t)(1u << (24u + logical_exp)) +
+              (uint16_t)(((mant >> (-logical_exp - 2)) + 1) >>
+                         1));  // Round half away from zero for simplicity
++    } else if (logical_exp > 15) {
++      /* Too large to represent as a half-precision number (the largest
++       * finite half is 65504). Without this check, the exponent bits below
++       * would overflow past the 5-bit exponent field and corrupt the sign
++       * and mantissa bits, silently producing an unrelated finite value or
++       * a NaN instead of a correctly rounded result. Saturate to signed
++       * infinity instead, which is what other half-precision converters do
++       * for out-of-range finite inputs. */
++      res = (uint16_t)((val & 0x80000000u) >> 16u | 0x7C00u);
+     } else {
+       res = (uint16_t)((val & 0x80000000u) >> 16u |
+                        ((((uint8_t)logical_exp) + 15u) << 10u) |
+diff --git a/src/cbor/encoding.h b/src/cbor/encoding.h
+index c05bbc54573730075a05864eca14a8987efcb5ed..c6e40adee0bba90ea89415c1bef78509599dc5a4 100644
+--- a/src/cbor/encoding.h
++++ b/src/cbor/encoding.h
+@@ -112,6 +112,9 @@ _CBOR_NODISCARD CBOR_EXPORT size_t cbor_encode_undef(unsigned char*, size_t);
+  *     is cut off to represent the 'magnitude' of the input, by which we
+  *     mean (-1)^{signbit} x 1.0e{exponent}. The value in the significand is
+  * lost.
++ *   - If the logical value of the exponent is > 15 (i.e. the magnitude is
++ *     >= 65536, beyond the largest finite half-float 65504), the output is
++ *     infinity with the sign bit preserved
+  *   - In all other cases, the sign bit, the exponent, and 10 most significant
+  * bits of the significand are kept
+  *
+diff --git a/test/float_ctrl_encoders_test.c b/test/float_ctrl_encoders_test.c
+index c55d468d7a6df481ddd9730aedbabfb59039d371..9b388c4d20e9150ce6fda6b373918a9d2379d3a3 100644
+--- a/test/float_ctrl_encoders_test.c
++++ b/test/float_ctrl_encoders_test.c
+@@ -180,6 +180,55 @@ static void test_half_infinity(void** _state _CBOR_UNUSED) {
+   assert_half_float_codec_identity();
+ }
+ 
++/* Finite values whose magnitude is too large for half precision (the
++ * largest finite half is 65504) must saturate to +-Infinity rather than
++ * producing a wrong finite value or a NaN. Before this test was added,
++ * cbor_encode_half computed an exponent field wider than the 5 bits half
++ * precision has room for, so the extra bits bled into the sign bit and
++ * mantissa, silently corrupting the result instead of raising it to
++ * infinity. */
++static void test_half_overflow_to_infinity(void** _state _CBOR_UNUSED) {
++  /* The normal-number path truncates the significand, so anything in
++   * [65504, 65536) still encodes as the largest finite half. 65536 is the
++   * first value whose exponent no longer fits. */
++  assert_size_equal(3, cbor_encode_half(65535.0f, buffer, 512));
++  assert_memory_equal(buffer, ((unsigned char[]){0xF9, 0x7B, 0xFF}), 3);
++  assert_half_float_codec_identity();
++
++  assert_size_equal(3, cbor_encode_half(65536.0f, buffer, 512));
++  assert_memory_equal(buffer, ((unsigned char[]){0xF9, 0x7C, 0x00}), 3);
++  assert_half_float_codec_identity();
++
++  assert_size_equal(3, cbor_encode_half(-65536.0f, buffer, 512));
++  assert_memory_equal(buffer, ((unsigned char[]){0xF9, 0xFC, 0x00}), 3);
++  assert_half_float_codec_identity();
++
++  assert_size_equal(3, cbor_encode_half(70000.0f, buffer, 512));
++  assert_memory_equal(buffer, ((unsigned char[]){0xF9, 0x7C, 0x00}), 3);
++  assert_half_float_codec_identity();
++
++  assert_size_equal(3, cbor_encode_half(-70000.0f, buffer, 512));
++  assert_memory_equal(buffer, ((unsigned char[]){0xF9, 0xFC, 0x00}), 3);
++  assert_half_float_codec_identity();
++
++  assert_size_equal(3, cbor_encode_half(100000.0f, buffer, 512));
++  assert_memory_equal(buffer, ((unsigned char[]){0xF9, 0x7C, 0x00}), 3);
++  assert_half_float_codec_identity();
++
++  assert_size_equal(3, cbor_encode_half(-100000.0f, buffer, 512));
++  assert_memory_equal(buffer, ((unsigned char[]){0xF9, 0xFC, 0x00}), 3);
++  assert_half_float_codec_identity();
++
++  /* The largest finite single-precision float. */
++  assert_size_equal(3, cbor_encode_half(3.4028234663852886e+38f, buffer, 512));
++  assert_memory_equal(buffer, ((unsigned char[]){0xF9, 0x7C, 0x00}), 3);
++  assert_half_float_codec_identity();
++
++  assert_size_equal(3, cbor_encode_half(-3.4028234663852886e+38f, buffer, 512));
++  assert_memory_equal(buffer, ((unsigned char[]){0xF9, 0xFC, 0x00}), 3);
++  assert_half_float_codec_identity();
++}
++
+ static void test_float(void** _state _CBOR_UNUSED) {
+   assert_size_equal(5, cbor_encode_single(3.4028234663852886e+38, buffer, 512));
+   assert_memory_equal(buffer, ((unsigned char[]){0xFA, 0x7F, 0x7F, 0xFF, 0xFF}),
+@@ -236,11 +285,16 @@ static void test_double(void** _state _CBOR_UNUSED) {
+ 
+ int main(void) {
+   const struct CMUnitTest tests[] = {
+-      cmocka_unit_test(test_bools),         cmocka_unit_test(test_null),
+-      cmocka_unit_test(test_undef),         cmocka_unit_test(test_break),
+-      cmocka_unit_test(test_half),          cmocka_unit_test(test_float),
+-      cmocka_unit_test(test_double),        cmocka_unit_test(test_half_special),
++      cmocka_unit_test(test_bools),
++      cmocka_unit_test(test_null),
++      cmocka_unit_test(test_undef),
++      cmocka_unit_test(test_break),
++      cmocka_unit_test(test_half),
++      cmocka_unit_test(test_float),
++      cmocka_unit_test(test_double),
++      cmocka_unit_test(test_half_special),
+       cmocka_unit_test(test_half_infinity),
++      cmocka_unit_test(test_half_overflow_to_infinity),
+   };
+   return cmocka_run_group_tests(tests, NULL, NULL);
+ }

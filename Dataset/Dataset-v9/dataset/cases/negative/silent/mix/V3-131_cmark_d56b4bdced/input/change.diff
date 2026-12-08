@@ -1,0 +1,213 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 5a5dccac146b066ac96b730ec4383f65680974a8..4d93e46e9bc40b4834a862b770f5ee6c05732213 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -92,7 +92,8 @@ function(cmark_add_compile_options target)
+   else()
+     target_compile_options(${target} PRIVATE
+             -Wall -Wextra -pedantic
+-            $<$<COMPILE_LANGUAGE:C>:-Wstrict-prototypes>)
++            $<$<COMPILE_LANGUAGE:C>:-Wstrict-prototypes>
++            $<$<C_COMPILER_ID:AppleClang,Clang>:-Wshorten-64-to-32>)
+   endif()
+   if(CMAKE_BUILD_TYPE STREQUAL Profile)
+     target_compile_options(${target} PRIVATE -pg)
+diff --git a/src/blocks.c b/src/blocks.c
+index 05a90d9066f22861f7375f4d9ec6c1ec0173b569..49f65046b88edef7e354325f09f9e9c7f0572d48 100644
+--- a/src/blocks.c
++++ b/src/blocks.c
+@@ -67,7 +67,7 @@ static void S_parser_feed(cmark_parser *parser, const unsigned char *buffer,
+                           size_t len, bool eof);
+ 
+ static void S_process_line(cmark_parser *parser, const unsigned char *buffer,
+-                           bufsize_t bytes);
++                           ptrdiff_t bytes);
+ 
+ static cmark_node *make_block(cmark_mem *mem, cmark_node_type tag,
+                               int start_line, int start_column) {
+@@ -603,7 +603,7 @@ static void S_parser_feed(cmark_parser *parser, const unsigned char *buffer,
+   parser->last_buffer_ended_with_cr = false;
+   while (buffer < end) {
+     const unsigned char *eol;
+-    bufsize_t chunk_len;
++    ptrdiff_t chunk_len;
+     bool process = false;
+     for (eol = buffer; eol < end; ++eol) {
+       if (S_is_line_end_char(*eol)) {
+@@ -618,14 +618,6 @@ static void S_parser_feed(cmark_parser *parser, const unsigned char *buffer,
+       process = true;
+     }
+ 
+-    // chunk_len would be truncated, and a line this long can't be buffered
+-    // anyway.
+-    if (eol - buffer > INT32_MAX) {
+-      fprintf(stderr, "[cmark] line longer than %d bytes, aborting\n",
+-              INT32_MAX);
+-      abort();
+-    }
+-
+     chunk_len = (eol - buffer);
+     if (process) {
+       if (parser->linebuf.size > 0) {
+@@ -1290,7 +1282,7 @@ static void add_text_to_container(cmark_parser *parser, cmark_node *container,
+ 
+ /* See http://spec.commonmark.org/0.24/#phase-1-block-structure */
+ static void S_process_line(cmark_parser *parser, const unsigned char *buffer,
+-                           bufsize_t bytes) {
++                           ptrdiff_t bytes) {
+   cmark_node *last_matched_container;
+   bool all_matched = true;
+   cmark_node *container;
+diff --git a/src/buffer.c b/src/buffer.c
+index 788243933e68cd0ff550b7351908b43fff301cfe..ca773b9ec64bf9eb238b22dbe2582d037672a90e 100644
+--- a/src/buffer.c
++++ b/src/buffer.c
+@@ -30,20 +30,20 @@ void cmark_strbuf_init(cmark_mem *mem, cmark_strbuf *buf,
+     cmark_strbuf_grow(buf, initial_size);
+ }
+ 
+-static inline void S_strbuf_grow_by(cmark_strbuf *buf, bufsize_t add) {
++static inline void S_strbuf_grow_by(cmark_strbuf *buf, ptrdiff_t add) {
+   // The sum must not wrap around to a negative target size, which would skip
+   // the growth. INT32_MAX exceeds the limit in cmark_strbuf_grow.
+   cmark_strbuf_grow(buf, add > INT32_MAX - buf->size ? INT32_MAX
+                                                      : buf->size + add);
+ }
+ 
+-void cmark_strbuf_grow(cmark_strbuf *buf, bufsize_t target_size) {
++void cmark_strbuf_grow(cmark_strbuf *buf, ptrdiff_t target_size) {
+   assert(target_size > 0);
+ 
+   if (target_size < buf->asize)
+     return;
+ 
+-  if (target_size > (bufsize_t)(INT32_MAX / 2)) {
++  if (target_size > INT32_MAX / 2) {
+     fprintf(stderr,
+       "[cmark] cmark_strbuf_grow requests buffer with size > %d, aborting\n",
+          (INT32_MAX / 2));
+@@ -52,7 +52,7 @@ void cmark_strbuf_grow(cmark_strbuf *buf, bufsize_t target_size) {
+ 
+   /* Oversize the buffer by 50% to guarantee amortized linear time
+    * complexity on append operations. */
+-  bufsize_t new_size = target_size + target_size / 2;
++  bufsize_t new_size = (bufsize_t)(target_size + target_size / 2);
+   new_size += 1;
+   new_size = (new_size + 7) & ~7;
+ 
+@@ -79,7 +79,7 @@ void cmark_strbuf_clear(cmark_strbuf *buf) {
+ }
+ 
+ void cmark_strbuf_set(cmark_strbuf *buf, const unsigned char *data,
+-                      bufsize_t len) {
++                      ptrdiff_t len) {
+   if (len <= 0 || data == NULL) {
+     cmark_strbuf_clear(buf);
+   } else {
+@@ -88,7 +88,7 @@ void cmark_strbuf_set(cmark_strbuf *buf, const unsigned char *data,
+         cmark_strbuf_grow(buf, len);
+       memmove(buf->ptr, data, len);
+     }
+-    buf->size = len;
++    buf->size = (bufsize_t)len;
+     buf->ptr[buf->size] = '\0';
+   }
+ }
+@@ -100,18 +100,18 @@ void cmark_strbuf_putc(cmark_strbuf *buf, int c) {
+ }
+ 
+ void cmark_strbuf_put(cmark_strbuf *buf, const unsigned char *data,
+-                      bufsize_t len) {
++                      ptrdiff_t len) {
+   if (len <= 0)
+     return;
+ 
+   S_strbuf_grow_by(buf, len);
+   memmove(buf->ptr + buf->size, data, len);
+-  buf->size += len;
++  buf->size += (bufsize_t)len;
+   buf->ptr[buf->size] = '\0';
+ }
+ 
+ void cmark_strbuf_puts(cmark_strbuf *buf, const char *string) {
+-  cmark_strbuf_put(buf, (const unsigned char *)string, (bufsize_t)strlen(string));
++  cmark_strbuf_put(buf, (const unsigned char *)string, (ptrdiff_t)strlen(string));
+ }
+ 
+ unsigned char *cmark_strbuf_detach(cmark_strbuf *buf) {
+diff --git a/src/buffer.h b/src/buffer.h
+index b933a8e9f3070b50983f72ace83a762184f38ad0..5f1623fd17974d3de0b9be30a80f45e171f97e82 100644
+--- a/src/buffer.h
++++ b/src/buffer.h
+@@ -38,7 +38,7 @@ void cmark_strbuf_init(cmark_mem *mem, cmark_strbuf *buf,
+ /**
+  * Grow the buffer to hold at least `target_size` bytes.
+  */
+-void cmark_strbuf_grow(cmark_strbuf *buf, bufsize_t target_size);
++void cmark_strbuf_grow(cmark_strbuf *buf, ptrdiff_t target_size);
+ 
+ void cmark_strbuf_free(cmark_strbuf *buf);
+ 
+@@ -53,10 +53,10 @@ static inline const char *cmark_strbuf_cstr(const cmark_strbuf *buf) {
+ #define cmark_strbuf_at(buf, n) ((buf)->ptr[n])
+ 
+ void cmark_strbuf_set(cmark_strbuf *buf, const unsigned char *data,
+-                      bufsize_t len);
++                      ptrdiff_t len);
+ void cmark_strbuf_putc(cmark_strbuf *buf, int c);
+ void cmark_strbuf_put(cmark_strbuf *buf, const unsigned char *data,
+-                      bufsize_t len);
++                      ptrdiff_t len);
+ void cmark_strbuf_puts(cmark_strbuf *buf, const char *string);
+ void cmark_strbuf_clear(cmark_strbuf *buf);
+ 
+diff --git a/src/utf8.c b/src/utf8.c
+index be252e7e1500198a67483a61ced3d0780c7f74ca..c8dc4ebf99ba8bb515b4c5f22a92acf2f0d8bdec 100644
+--- a/src/utf8.c
++++ b/src/utf8.c
+@@ -46,14 +46,14 @@ static int utf8proc_charlen(const uint8_t *str, bufsize_t str_len) {
+ }
+ 
+ // Validate a single UTF-8 character according to RFC 3629.
+-static int utf8proc_valid(const uint8_t *str, bufsize_t str_len) {
++static int utf8proc_valid(const uint8_t *str, ptrdiff_t str_len) {
+   int length = utf8proc_utf8class[str[0]];
+ 
+   if (!length)
+     return -1;
+ 
+-  if ((bufsize_t)length > str_len)
+-    return -str_len;
++  if (length > str_len)
++    return -(int)str_len;
+ 
+   switch (length) {
+   case 2:
+@@ -108,11 +108,11 @@ static int utf8proc_valid(const uint8_t *str, bufsize_t str_len) {
+ }
+ 
+ void cmark_utf8proc_check(cmark_strbuf *ob, const uint8_t *line,
+-                          bufsize_t size) {
+-  bufsize_t i = 0;
++                          ptrdiff_t size) {
++  ptrdiff_t i = 0;
+ 
+   while (i < size) {
+-    bufsize_t org = i;
++    ptrdiff_t org = i;
+     int charlen = 0;
+ 
+     while (i < size) {
+diff --git a/src/utf8.h b/src/utf8.h
+index 4b84c19c8dda4b8449be0dfbf3487b10c73db64a..11e8ba8b290768c6bec030084611ff2b1c7f7bad 100644
+--- a/src/utf8.h
++++ b/src/utf8.h
+@@ -13,7 +13,7 @@ void cmark_utf8proc_case_fold(cmark_strbuf *dest, const uint8_t *str,
+ void cmark_utf8proc_encode_char(int32_t uc, cmark_strbuf *buf);
+ int cmark_utf8proc_iterate(const uint8_t *str, bufsize_t str_len, int32_t *dst);
+ void cmark_utf8proc_check(cmark_strbuf *dest, const uint8_t *line,
+-                          bufsize_t size);
++                          ptrdiff_t size);
+ int cmark_utf8proc_is_space(int32_t uc);
+ int cmark_utf8proc_is_punctuation_or_symbol(int32_t uc);
+ 
