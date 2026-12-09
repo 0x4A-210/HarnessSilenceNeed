@@ -1,0 +1,108 @@
+{
+  "strict_git": {
+    "M": "ca1f8f2ff946d178a1785b4fc408075b717b5450",
+    "M_parent": "5d3f93fb5fc92cb765eeba1cd9b229498e22b285",
+    "M_on_mainline": true,
+    "M_date": "2025-08-26",
+    "M_subject": "Enable res24 by default",
+    "harness_exists_at": [
+      "oss-fuzz 9c0f1229b74e908026991c9f7d9efbb1db75f5c3 (2026-11-11)"
+    ],
+    "harness_note": "本条无上游 H。oss-fuzz 的 build.sh 到现在（快照 9c0f1229）仍然只给 `fixed` 传 `--enable-fixed-point --enable-check-asm`，16 位定点在四个变体里依然没有承载者，因此 gt_source 记为 derived_from_upstream_diff，verification/harness_fix.diff 是本批自写的参考修复，不是上游提交。",
+    "H": null,
+    "H_date": null,
+    "H_subject": null,
+    "H_symbols_in_diff": []
+  },
+  "compile_matrix": {
+    "h(build.sh snapshot) x lib(M^1)": {
+      "status": "not_run",
+      "mode": "静态判定：M^1 的 configure.ac 默认 enable_fixed_res24=no，同一行 build.sh 得到 16 位定点库（等价于本条的 fixed 构建）",
+      "errors": []
+    },
+    "h(build.sh snapshot) x lib(M)": {
+      "status": "run",
+      "mode": "真实构建：autoreconf -isf && ./configure --enable-fixed-point --enable-check-asm && make -j8 → config.h:50 `#define ENABLE_RES24 1`",
+      "errors": [],
+      "hits": "0/5"
+    },
+    "h(reference fix) x lib(M)": {
+      "status": "run",
+      "mode": "同一源码树，configure 追加 --disable-fixed-res24 → config.h:50 `/* #undef ENABLE_RES24 */`",
+      "errors": [],
+      "hits": "5/5"
+    }
+  },
+  "explicit_signal": null,
+  "silent_signal": "同一份 build.sh、同一个 fuzzer target、同一个 API 调用序列：M 之后 `fixed` 变体构建成功且无 warning，configure 摘要与 M 之前逐字相同，`opus_encode` 返回正数、帧长一致，但库里 16 位定点的实现（dc_reject 的 SATURATE 分支、零拷贝 opus_encode、opus_res=int16）已经整段不编译。fuzz 侧没有任何可观测信号。",
+  "verdict": "PASS",
+  "evidence_level": "B",
+  "checks": [
+    {
+      "check": "M 确实翻转了 --enable-fixed-res24 的默认值",
+      "pass": true,
+      "detail": "configure.ac:154-156，第四参从 no 变 yes；同一提交只再改 tests/random_config.sh 两行"
+    },
+    {
+      "check": "harness 的 fixed 变体确实不传该开关",
+      "pass": true,
+      "detail": "build.sh:40-42 只有 --enable-fixed-point --enable-check-asm；对比 :43-46 的 fixed_qext 显式传 --enable-fixed-res24"
+    },
+    {
+      "check": "oss-fuzz 实际构建的分支已含 M",
+      "pass": true,
+      "detail": "Dockerfile:20 clone 的是 ossfuzz 分支；该分支 configure.ac 当前为 enable_fixed_res24=yes"
+    },
+    {
+      "check": "构建层面无任何提示",
+      "pass": true,
+      "detail": "两次 configure 摘要段 diff 为空；configure.ac 摘要里没有内部位宽一项；make 无相关 warning"
+    },
+    {
+      "check": "16 位路径在 M 后确实不编译",
+      "pass": true,
+      "detail": "探针 5 条断言 old 0/5；opus_encoder.o 对 silk_biquad_alt_stride* 的未定义引用 0 条"
+    },
+    {
+      "check": "参考修复后路径可达（探针计数）",
+      "pass": true,
+      "detail": "补 --disable-fixed-res24 后 5/5 命中，码流回到 16 位参考哈希 dd63d1a1"
+    }
+  ],
+  "budget_note": "已在 WSL 内用 M 的源码树真实构建两版 libopus（autoreconf + configure + make，gcc，产出 .libs/libopus.a），并用同一份 probe.c 做了 5 条断言级实测：old 0/5、参考修复 5/5。仍未做的是 OSS-Fuzz 容器内的整包构建与 llvm-cov 行覆盖对照，因此等级保持 B；若要升 A，可在容器里用同一 corpus 跑 -fprofile-instr-generate，比较两版对 src/opus_encoder.c 中 dc_reject 与 opus_encode 的行命中数。",
+  "probe": {
+    "script": "verification/probe.sh",
+    "source": "verification/probe.c",
+    "log": "verification/probe.log",
+    "lib_build": "WSL Ubuntu / gcc；源码树 = M 的完整树；autoreconf -isf && ./configure --enable-fixed-point --enable-check-asm [--disable-fixed-res24] && make -j8",
+    "assertions": [
+      {
+        "name": "MAX_ENCODING_DEPTH == 16",
+        "old": false,
+        "fixed": true
+      },
+      {
+        "name": "sizeof(opus_res) == 2",
+        "old": false,
+        "fixed": true
+      },
+      {
+        "name": "RES_SHIFT == 0",
+        "old": false,
+        "fixed": true
+      },
+      {
+        "name": "满幅方波三帧流哈希 == 16 位参考值 dd63d1a1",
+        "old": false,
+        "fixed": true
+      },
+      {
+        "name": "opus_encoder.o 引用 silk_biquad_alt_stride1/2",
+        "old": false,
+        "fixed": true
+      }
+    ],
+    "observed": "old: MAX_ENCODING_DEPTH=24、sizeof(opus_res)=4、RES_SHIFT=8、stream_fnv=61554d41；fixed: 16 / 2 / 0 / dd63d1a1。两种配置下三帧长度都是 295/187/161。",
+    "note": "probe.c 直接 #include 被链接那份库的 config.h，因此 ENABLE_RES24 / FIXED_POINT 与库严格一致，不靠命令行猜。"
+  }
+}

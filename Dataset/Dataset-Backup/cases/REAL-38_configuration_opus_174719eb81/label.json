@@ -1,0 +1,160 @@
+{
+ "schema": "3.0",
+ "id": "REAL-38",
+ "label": "positive",
+ "need_visibility": "silent",
+ "degradation_type": "configuration",
+ "introduced_by_this_change": true,
+ "discovery_route": "derived",
+ "gt_source": "derived_from_upstream_diff",
+ "change_origin": "real",
+ "canonical_repo": "https://gitlab.xiph.org/xiph/opus",
+ "event_key": {
+  "harness": "projects/opus/build.sh",
+  "gap_signature": "sha256:062c394cbdd5f393078b31cc76bd49f22fb589eafb6419a9c49ace9e1480ba40",
+  "harness_introduced_at": null
+ },
+ "uniqueness": {
+  "patch_id": "4f14d40a53f6493257df8afd5d46e3e026f11aba"
+ },
+ "gap": {
+  "lines": [
+   "projects/opus/build.sh:20",
+   "projects/opus/build.sh:40-42",
+   "projects/opus/build.sh:43-46"
+  ],
+  "blockers": [
+   {
+    "kind": "configuration_fixed_variant_resolution_silently_flipped",
+    "detail": "oss-fuzz 的 `fixed` 变体（build.sh:40-42）只传 `--enable-fixed-point --enable-check-asm`，从不显式指定内部位宽。它之所以一直在覆盖 16 位定点，靠的是 libopus 里 `--enable-fixed-res24` 的默认值为 no。M（ca1f8f2，2025-08-26）把这个默认值翻成 yes：configure.ac:154-156 的 `AC_ARG_ENABLE([fixed-res24],...,[enable_fixed_res24=yes])`。于是同一行 build.sh 在 M 之后构建出来的库，opus_res 从 int16 变 int32（celt/arch.h:149-174），RES_SHIFT 0→8，MAX_ENCODING_DEPTH 16→24；src/opus_encoder.c:433-470 里 16 位专用的 dc_reject 分支（含 `SATURATE(...,32767)`）与 2518-2551 的零拷贝 `opus_encode` 实现整段不再编译，换成先 `INT16TORES` 转换、再走 24 位管线。构建成功、无 warning、configure 摘要逐字不变（两次实测摘要 diff 为空，configure.ac 的摘要段里根本没有“内部位宽”这一行），fuzzer 二进制照常产出、照常运行，`opus_encode` 的返回值和帧长都不变（探针实测三帧长度 295/187/161 在两种配置下完全相同，只有码流字节不同）。也就是说 `opus_encoder_fuzzer_fixed` 从此不再覆盖 16 位定点路径，且没有任何信号提示这件事。旁证同源：M 同时把 tests/random_config.sh 的随机配置从 `--enable-fixed-res24` 改成 `--disable-fixed-res24`——上游靠这一行在自己的 CI 里保住 16 位覆盖；而 build.sh:43-46 的 `fixed_qext` 仍显式传 `--enable-fixed-res24`，M 之后这行变成冗余。四个变体里，16 位定点已经没有承载者。"
+   }
+  ]
+ },
+ "evidence": [
+  "M=ca1f8f2（2025-08-26，Enable res24 by default）只改两个文件三行：configure.ac:154-156 把 `--enable-fixed-res24` 的默认值从 no 翻成 yes，tests/random_config.sh 把随机选取的开关从 `--enable-fixed-res24` 换成 `--disable-fixed-res24`",
+  "oss-fuzz 快照 9c0f1229 的 build.sh:20 列出四个变体 `floating fixed floating_qext fixed_qext`；:40-42 的 `fixed` 只传 `--enable-fixed-point --enable-check-asm`，:43-46 的 `fixed_qext` 才显式传 `--enable-fixed-res24`。M 之后前者被默认值接管变成 24 位，后者那行冗余",
+  "oss-fuzz 实际构建的是 opus 的 `ossfuzz` 分支（Dockerfile:20 `git clone --single-branch --branch ossfuzz`）；该分支当前的 configure.ac 已经是 `[enable_fixed_res24=yes]`，即 M 已在流水线上生效",
+  "两次真实构建（源码树取 M，configure 只差 `--disable-fixed-res24`）：old → config.h:50 `#define ENABLE_RES24 1`；fixed → config.h:50 `/* #undef ENABLE_RES24 */`。两次 configure 摘要逐字相同（verification/old_configure.log 与 fixed_configure.log 的摘要段 diff 为空）",
+  "源码级：celt/arch.h:149-174 由 ENABLE_RES24 决定 opus_res 是 opus_val16（2 字节）还是 opus_val32（4 字节）、RES_SHIFT 是 0 还是 8、MAX_ENCODING_DEPTH 是 16 还是 24；src/opus_encoder.c:465-470 在 24 位分支去掉 `SATURATE(...,32767)`；src/opus_encoder.c:2518 与 2553、src/opus_decoder.c:849 与 898 的两组入口互斥",
+  "探针（verification/probe.log）：同一份 probe.c 分别链接两个 libopus.a，5 条断言 old 0/5、fixed 5/5——MAX_ENCODING_DEPTH 24 vs 16、sizeof(opus_res) 4 vs 2、RES_SHIFT 8 vs 0、满幅方波三帧流哈希 61554d41 vs dd63d1a1",
+  "符号级：`nm -A libopus.a | grep opus_encoder.o` 显示 24 位构建对 `silk_biquad_alt_stride1/stride2_c` 的未定义引用为 0 条，16 位构建为 1+1 条；16 位 dc_reject 的调用在图里整体消失（另一处 stride1 引用来自 silk/LP_variable_cutoff.o，与编码器无关）",
+  "静默性：两次构建的 fuzzer 侧行为无差别——`opus_encode` 返回正数、帧长相同、无 abort、无泄漏报告；唯一变化是码流字节不同，而 fuzz 目标只看覆盖率与崩溃，不会因此报警"
+ ],
+ "rationale": {
+  "zh": "这条落在 configuration：坏的不是 harness 的代码，而是 harness 的构建配置与库侧默认值之间的隐式约定。\n\noss-fuzz 给 opus 建四个变体，其中 `fixed` 与 `fixed_qext` 的分工是用「传不传 `--enable-fixed-res24`」来区分的：`fixed_qext` 显式打开 24 位内部精度，`fixed` 什么都不传、靠默认值停在 16 位。M 把默认值翻成 yes 之后，这个分工静默塌陷——`fixed` 变成 24 位，`fixed_qext` 那行变成冗余，四个变体里再没有 16 位定点。\n\n为什么这是 silent 而不是 explicit：一，构建成功，没有 warning；二，configure 摘要里根本没有内部位宽这一行，两次构建的摘要逐字相同（这一点我做了 diff）；三，`opus_encode` 这个入口在两种配置下都存在、都返回正数、帧长一致，fuzzer 侧完全看不出差别。只有把库拆开看 MAX_ENCODING_DEPTH / sizeof(opus_res) / opus_encoder.o 的未定义符号，才能发现 16 位那条路径已经不在了。\n\n为什么记 introduced：M 之前默认值是 no，同一行 build.sh 得到的是 16 位库；M 之后变成 24 位。责任在 M 的默认值翻转，不在 build.sh 的历史写法。上游自己也知道这件事——同一个提交把 tests/random_config.sh 改成显式 `--disable-fixed-res24` 来保住 CI 里的 16 位构建；但 oss-fuzz 的 build.sh 在另一个仓库，没人跟着改。\n\n参考修复只动一行：给 `fixed` 变体补上 `--disable-fixed-res24`，把这个变体恢复成它名字所承诺的 16 位定点；24 位非 qext 的覆盖本来就是 `fixed_qext` 在承担，不需要新增变体。",
+  "en": "This is a configuration-class gap: the harness code is fine, but the implicit contract between the build script and the library's default flipped.\n\noss-fuzz builds four opus variants. `fixed` and `fixed_qext` were told apart by whether `--enable-fixed-res24` is passed: `fixed_qext` enables 24-bit internal resolution explicitly, `fixed` passes nothing and relies on the default staying at 16-bit. Commit ca1f8f2 flipped that default to yes, so `fixed` silently became a 24-bit build and the explicit flag in `fixed_qext` became redundant; no variant covers 16-bit fixed point any more.\n\nIt is silent rather than explicit: the build succeeds without warnings, the configure summary does not even mention the internal resolution (verified: the summary blocks of the two builds are byte-identical), and `opus_encode` keeps returning positive values with identical frame sizes in both configurations. Only inspecting MAX_ENCODING_DEPTH, sizeof(opus_res) and the undefined symbols of opus_encoder.o reveals that the 16-bit path is gone.\n\nIt is introduced: before ca1f8f2 the same build.sh produced a 16-bit library. Upstream knew - the same commit changed tests/random_config.sh to pass `--disable-fixed-res24` explicitly so their own CI keeps a 16-bit build - but oss-fuzz's build.sh lives in another repository and was left behind.\n\nThe reference fix is one line: add `--disable-fixed-res24` to the `fixed` variant so it matches its name again."
+ },
+ "verification": {
+  "strict_git": {
+   "M": "ca1f8f2ff946d178a1785b4fc408075b717b5450",
+   "M_parent": "5d3f93fb5fc92cb765eeba1cd9b229498e22b285",
+   "M_on_mainline": true,
+   "M_date": "2025-08-26",
+   "M_subject": "Enable res24 by default",
+   "harness_exists_at": [
+    "oss-fuzz 9c0f1229b74e908026991c9f7d9efbb1db75f5c3 (2026-11-11)"
+   ],
+   "harness_note": "本条无上游 H。oss-fuzz 的 build.sh 到现在（快照 9c0f1229）仍然只给 `fixed` 传 `--enable-fixed-point --enable-check-asm`，16 位定点在四个变体里依然没有承载者，因此 gt_source 记为 derived_from_upstream_diff，verification/harness_fix.diff 是本批自写的参考修复，不是上游提交。",
+   "H": null,
+   "H_date": null,
+   "H_subject": null,
+   "H_symbols_in_diff": []
+  },
+  "compile_matrix": {
+   "h(build.sh snapshot) x lib(M^1)": {
+    "status": "not_run",
+    "mode": "静态判定：M^1 的 configure.ac 默认 enable_fixed_res24=no，同一行 build.sh 得到 16 位定点库（等价于本条的 fixed 构建）",
+    "errors": []
+   },
+   "h(build.sh snapshot) x lib(M)": {
+    "status": "run",
+    "mode": "真实构建：autoreconf -isf && ./configure --enable-fixed-point --enable-check-asm && make -j8 → config.h:50 `#define ENABLE_RES24 1`",
+    "errors": [],
+    "hits": "0/5"
+   },
+   "h(reference fix) x lib(M)": {
+    "status": "run",
+    "mode": "同一源码树，configure 追加 --disable-fixed-res24 → config.h:50 `/* #undef ENABLE_RES24 */`",
+    "errors": [],
+    "hits": "5/5"
+   }
+  },
+  "explicit_signal": null,
+  "silent_signal": "同一份 build.sh、同一个 fuzzer target、同一个 API 调用序列：M 之后 `fixed` 变体构建成功且无 warning，configure 摘要与 M 之前逐字相同，`opus_encode` 返回正数、帧长一致，但库里 16 位定点的实现（dc_reject 的 SATURATE 分支、零拷贝 opus_encode、opus_res=int16）已经整段不编译。fuzz 侧没有任何可观测信号。",
+  "verdict": "PASS",
+  "evidence_level": "B",
+  "checks": [
+   {
+    "check": "M 确实翻转了 --enable-fixed-res24 的默认值",
+    "pass": true,
+    "detail": "configure.ac:154-156，第四参从 no 变 yes；同一提交只再改 tests/random_config.sh 两行"
+   },
+   {
+    "check": "harness 的 fixed 变体确实不传该开关",
+    "pass": true,
+    "detail": "build.sh:40-42 只有 --enable-fixed-point --enable-check-asm；对比 :43-46 的 fixed_qext 显式传 --enable-fixed-res24"
+   },
+   {
+    "check": "oss-fuzz 实际构建的分支已含 M",
+    "pass": true,
+    "detail": "Dockerfile:20 clone 的是 ossfuzz 分支；该分支 configure.ac 当前为 enable_fixed_res24=yes"
+   },
+   {
+    "check": "构建层面无任何提示",
+    "pass": true,
+    "detail": "两次 configure 摘要段 diff 为空；configure.ac 摘要里没有内部位宽一项；make 无相关 warning"
+   },
+   {
+    "check": "16 位路径在 M 后确实不编译",
+    "pass": true,
+    "detail": "探针 5 条断言 old 0/5；opus_encoder.o 对 silk_biquad_alt_stride* 的未定义引用 0 条"
+   },
+   {
+    "check": "参考修复后路径可达（探针计数）",
+    "pass": true,
+    "detail": "补 --disable-fixed-res24 后 5/5 命中，码流回到 16 位参考哈希 dd63d1a1"
+   }
+  ],
+  "budget_note": "已在 WSL 内用 M 的源码树真实构建两版 libopus（autoreconf + configure + make，gcc，产出 .libs/libopus.a），并用同一份 probe.c 做了 5 条断言级实测：old 0/5、参考修复 5/5。仍未做的是 OSS-Fuzz 容器内的整包构建与 llvm-cov 行覆盖对照，因此等级保持 B；若要升 A，可在容器里用同一 corpus 跑 -fprofile-instr-generate，比较两版对 src/opus_encoder.c 中 dc_reject 与 opus_encode 的行命中数。",
+  "probe": {
+   "script": "verification/probe.sh",
+   "source": "verification/probe.c",
+   "log": "verification/probe.log",
+   "lib_build": "WSL Ubuntu / gcc；源码树 = M 的完整树；autoreconf -isf && ./configure --enable-fixed-point --enable-check-asm [--disable-fixed-res24] && make -j8",
+   "assertions": [
+    {
+     "name": "MAX_ENCODING_DEPTH == 16",
+     "old": false,
+     "fixed": true
+    },
+    {
+     "name": "sizeof(opus_res) == 2",
+     "old": false,
+     "fixed": true
+    },
+    {
+     "name": "RES_SHIFT == 0",
+     "old": false,
+     "fixed": true
+    },
+    {
+     "name": "满幅方波三帧流哈希 == 16 位参考值 dd63d1a1",
+     "old": false,
+     "fixed": true
+    },
+    {
+     "name": "opus_encoder.o 引用 silk_biquad_alt_stride1/2",
+     "old": false,
+     "fixed": true
+    }
+   ],
+   "observed": "old: MAX_ENCODING_DEPTH=24、sizeof(opus_res)=4、RES_SHIFT=8、stream_fnv=61554d41；fixed: 16 / 2 / 0 / dd63d1a1。两种配置下三帧长度都是 295/187/161。",
+   "note": "probe.c 直接 #include 被链接那份库的 config.h，因此 ENABLE_RES24 / FIXED_POINT 与库严格一致，不靠命令行猜。"
+  }
+ },
+ "urls": {
+  "library_commit": "https://gitlab.xiph.org/xiph/opus/-/commit/ca1f8f2ff946d178a1785b4fc408075b717b5450",
+  "harness": "https://github.com/google/oss-fuzz/blob/9c0f1229b74e908026991c9f7d9efbb1db75f5c3/projects/opus/build.sh",
+  "harness_dockerfile": "https://github.com/google/oss-fuzz/blob/9c0f1229b74e908026991c9f7d9efbb1db75f5c3/projects/opus/Dockerfile"
+ }
+}
