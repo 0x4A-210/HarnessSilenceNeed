@@ -1,0 +1,147 @@
+From 49f3c1e8e4abe0c1f739a00d1c2c5dd5966f065d Mon Sep 17 00:00:00 2001
+From: Ze Sheng <108382772+OwenSanzas@users.noreply.github.com>
+Date: Fri, 6 Mar 2026 11:49:06 -0600
+Subject: [PATCH] [openvpn] Fix memset(0xFE) crash and NULL check bug in
+ fuzz_verify_cert (#15094)
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+## Summary
+
+Two bugs in `projects/openvpn/fuzz_verify_cert.c` that cause the harness
+to crash immediately on valid inputs.
+
+### 1. `memset(0xFE)` causes false positive stack-overflow crash
+
+`init_session()` and `init_session_opt()` fill `tls_session` and
+`tls_options` structs with `0xFE`, then manually NULL a few
+known-dangerous pointer fields. However, the structs have many more
+pointer fields that retain the garbage value `0xFEFEFEFEFEFEFEFE`
+(non-NULL on 64-bit). When `verify_cert()` checks these unpatched
+fields, it treats them as valid non-NULL pointers, follows them, and
+crashes with a stack overflow.
+
+**This crash is a false positive** — the structures would never contain
+`0xFE` fill patterns in normal OpenVPN operation.
+
+Fix: `memset(0)` instead of `memset(0xFE)`. Zero-initialization ensures
+all pointer fields default to NULL.
+
+### 2. Wrong variable in NULL check
+
+`init_session_opt()` checks `opt` (uninitialized local variable) instead
+of `*_opt` after `ALLOC_OBJ_GC`:
+
+```c
+ALLOC_OBJ_GC(*_opt, struct tls_options, gc);
+if (opt == NULL) {   // BUG: opt is uninitialized; should be *_opt
+    return -1;
+}
+opt = *_opt;         // assignment happens AFTER the check
+```
+
+## Experimental Verification (60-second fuzzing, AddressSanitizer, with
+seed corpus)
+
+| Metric | Original | Fixed |
+|--------|----------|-------|
+| Edge cov | **CRASH** (stack-overflow) | **159** |
+| Features | — | 419 |
+| Corpus | — | 40 |
+| Exec/s | — | 7464 |
+
+The original harness **crashes immediately** when given valid X509
+certificate inputs from the seed corpus (`boringssl/fuzz/cert_corpus`).
+The fixed version runs cleanly for 60 seconds.
+
+**ASAN crash log (original):**
+```
+ERROR: AddressSanitizer: stack-overflow on address 0x7ffe69d46a80
+    #0 (<unknown module>)
+    #1 in init_session /src/fuzz_verify_cert.c:130:7
+    #2 in LLVMFuzzerTestOneInput /src/fuzz_verify_cert.c:151:9
+SUMMARY: AddressSanitizer: stack-overflow
+```
+
+---------
+
+Co-authored-by: DavidKorczynski <david@adalogics.com>
+---
+ projects/openvpn/fuzz_packet_id.c   | 18 +++++++-----------
+ projects/openvpn/fuzz_verify_cert.c |  6 +++---
+ 2 files changed, 10 insertions(+), 14 deletions(-)
+
+diff --git a/projects/openvpn/fuzz_packet_id.c b/projects/openvpn/fuzz_packet_id.c
+index 9297d0be5239..1ddc890b59a9 100644
+--- a/projects/openvpn/fuzz_packet_id.c
++++ b/projects/openvpn/fuzz_packet_id.c
+@@ -45,12 +45,10 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
+   char *tmp2 = get_random_string();
+   if (strlen(tmp2) > sizeof(struct packet_id_send)) {
+     struct packet_id_send pidsend;
+-    memcmp(&pidsend, tmp2, sizeof(struct packet_id_send));
++    memcpy(&pidsend, tmp2, sizeof(struct packet_id_send));
+ 
+-    struct timeval tv;
+-    tv.tv_sec = pidsend.time;
+-    tv.tv_usec = 0;
+-    if (localtime(&tv)) {
++    time_t tv_sec = (time_t)pidsend.time;
++    if (localtime(&tv_sec) != NULL) {
+       struct buffer iv_buffer;
+       buf_set_write(&iv_buffer, tmp2, strlen(tmp2));
+       packet_id_write(&pidsend, &iv_buffer, false, false);
+@@ -85,11 +83,8 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
+   memset(&p, 0, sizeof(struct packet_id_persist));
+   packet_id_persist_init(&p);
+   packet_id_persist_load(&p, filename);
+-  //p.time = NULL;
+-  struct timeval tv;
+-  tv.tv_sec = p.time;
+-  tv.tv_usec = 0;
+-  if (localtime(&tv) != NULL) {
++  time_t p_time = (time_t)p.time;
++  if (localtime(&p_time) != NULL) {
+     gc = gc_new();
+     p.id_last_written = fuzz_randomizer_get_int(0, 0xfffffff);
+     //packet_id_persist_print(&p, &gc);
+@@ -97,7 +92,8 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
+     gc_free(&gc);
+   }
+ 
+-  packet_id_persist_close(&p); 
++  packet_id_persist_close(&p);
++  unlink(filename);
+ 
+   fuzz_random_destroy();
+   return 0;
+diff --git a/projects/openvpn/fuzz_verify_cert.c b/projects/openvpn/fuzz_verify_cert.c
+index c73a6ac828c2..7608993e6de9 100644
+--- a/projects/openvpn/fuzz_verify_cert.c
++++ b/projects/openvpn/fuzz_verify_cert.c
+@@ -59,13 +59,13 @@ static int init_session_opt(struct tls_options **_opt, struct gc_arena *gc) {
+   int r;
+ 
+   ALLOC_OBJ_GC(*_opt, struct tls_options, gc);
+-  if (opt == NULL) {
++  if (*_opt == NULL) {
+ 		return -1;
+   }
+ 
+   opt = *_opt;
+ 
+-  memset(opt, 0xFE, sizeof(struct tls_options));
++  memset(opt, 0, sizeof(struct tls_options));
+ 
+   opt->es = env_set_create(gc);
+   opt->x509_username_field[0] = NULL;
+@@ -121,7 +121,7 @@ static int init_session(struct tls_session **_session, struct gc_arena *gc) {
+   }
+ 
+   session = *_session;
+-  memset(session, 0xFE, sizeof(struct tls_session));
++  memset(session, 0, sizeof(struct tls_session));
+ 
+   /* Accessed in set_common_name() */
+   session->common_name = get_random_string();;

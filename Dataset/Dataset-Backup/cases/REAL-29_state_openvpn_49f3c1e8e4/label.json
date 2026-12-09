@@ -1,0 +1,108 @@
+{
+ "schema": "3.0",
+ "id": "REAL-29",
+ "label": "positive",
+ "need_visibility": "explicit",
+ "degradation_type": "state",
+ "mix_components": null,
+ "introduced_by_this_change": false,
+ "discovery_route": "mined",
+ "gt_source": "oss_fuzz_fix",
+ "change_origin": "real",
+ "canonical_repo": "https://github.com/OpenVPN/openvpn",
+ "event_key": {
+  "harness": "projects/openvpn/fuzz_packet_id.c",
+  "gap_signature": "sha256:1100bd75f7ec9e5457169d41874c60e828c11e416e4686bbae0339c5c6fbbe6e",
+  "harness_introduced_at": null
+ },
+ "uniqueness": {
+  "patch_id": "b7b968075dbb46467f9b3f75adb73ebfbf8e0602"
+ },
+ "gap": {
+  "lines": [],
+  "blockers": [
+   {
+    "kind": "uninitialized_state_from_memcmp",
+    "detail": "H (#15094) 同时修复了 OpenVPN 两个 harness 的未初始化状态误用缺陷：(1) projects/openvpn/fuzz_verify_cert.c 的 init_session() 与 init_session_opt() 显式用 memset(..., 0xFE, ...) 填充结构体，使未手动置空的指针字段保留非 NULL 脏值 0xFEFEFEFEFEFEFEFE，在合法 X509 输入下立即触发 ASan stack-overflow 误报，且 init_session_opt() 在赋值前错误检查未初始化局部变量 opt == NULL；(2) projects/openvpn/fuzz_packet_id.c 想把序列化结果读回局部变量 pidsend，却写成 memcmp(&pidsend, tmp2, sizeof(struct packet_id_send))（比较而非拷贝），导致栈结构体 pidsend 未初始化且向 localtime() 传入错误类型 struct timeval。两处缺陷均为 harness 自身初始化/状态恢复错误，与 OpenVPN 库版本无关。"
+   }
+  ]
+ },
+ "evidence": [
+  "M=5f7b1c548b（2026-03-05，\"Use USER_PASS_LEN for private key password buffer size\"）为 OpenVPN/openvpn 在 H 之前最后一次提交。",
+  "H=49f3c1e8e4ab（2026-03-06，PR #15094）仅修改 projects/openvpn/fuzz_verify_cert.c 与 projects/openvpn/fuzz_packet_id.c：前者改用 memset(..., 0, ...) 并修正 *_opt == NULL 检查，后者将 memcmp 改回 memcpy 并修正 localtime(&tv_sec) 类型（见 verification/harness_fix.diff）。",
+  "两处缺陷在 h(M^1) 与 h(M) 完全相同，库提交不触碰 harness，故 introduced_by_this_change=false。"
+ ],
+ "rationale": {
+  "zh": "该修复（PR #15094）同时消除两个 harness 侧状态初始化缺陷：(1) fuzz_verify_cert.c 的 init_session()/init_session_opt() 显式执行 memset(..., 0xFE, ...)，令结构体内大量未覆写指针残留 0xFEFEFEFEFEFEFEFE 并误判 *_opt 空指针检查，导致合法证书输入即触发 ASan stack-overflow；(2) fuzz_packet_id.c 误将 memcpy 写成 memcmp，使栈上 pidsend 保持未初始化并将 struct timeval* 误传入 localtime()。H 通过改回 memset(0)/检查 *_opt 及 memcpy/time_t 转换修复，完全属于 harness 侧历史问题，与 M 无关。",
+  "en": "PR #15094 fixes two pre-existing harness state bugs: (1) fuzz_verify_cert.c explicitly fills tls_session/tls_options with memset(0xFE), leaving unpatched pointer fields as 0xFEFEFEFEFEFEFEFE and causing an immediate false-positive ASan stack-overflow on valid certificates (plus checking uninitialized opt instead of *_opt); (2) fuzz_packet_id.c uses memcmp instead of memcpy when restoring pidsend and passes struct timeval* to localtime. Both live solely in the harness and are independent of the OpenVPN library revision."
+ },
+ "verification": {
+  "strict_git": {
+   "M": "5f7b1c548b69e0ba0c54bfb63c94243c4ffaea97",
+   "M_parent": "8e9ebaa8dca386fb282a4be8ec8199046a7ab3ac",
+   "M_on_mainline": true,
+   "M_date": "2026-03-05",
+   "M_subject": "Use USER_PASS_LEN for private key password buffer size",
+   "harness_exists_at": [
+    "M^1",
+    "M",
+    "H^1",
+    "H"
+   ],
+   "H": "49f3c1e8e4abe0c1f739a00d1c2c5dd5966f065d",
+   "H_parent": "60fb00f3399c294c858627e8a296320c4552677e",
+   "H_date": "2026-03-06",
+   "H_subject": "[openvpn] Fix memset(0xFE) crash and NULL check bug in fuzz_verify_cert (#15094)"
+  },
+  "compile_matrix": {
+   "h(M^1) x lib(M^1)": {
+    "status": "runtime_error",
+    "mode": "缺陷在 M 之前已存在：fuzz_verify_cert.c 的 memset(0xFE) 与 fuzz_packet_id.c 的 memcmp 均与库版本无关",
+    "errors": [
+     "ASan stack-overflow on valid certs (fuzz_verify_cert.c memset 0xFE -> 0xFEFEFEFEFEFEFEFE pointer dereference)",
+     "uninitialized stack struct pidsend via memcmp instead of memcpy (fuzz_packet_id.c)"
+    ]
+   },
+   "h(M^1) x lib(M)": {
+    "status": "runtime_error",
+    "mode": "harness 未变，两处未初始化状态缺陷照旧触发",
+    "errors": [
+     "ASan stack-overflow on valid certs (fuzz_verify_cert.c memset 0xFE -> 0xFEFEFEFEFEFEFEFE pointer dereference)",
+     "uninitialized stack struct pidsend via memcmp instead of memcpy (fuzz_packet_id.c)"
+    ]
+   },
+   "h(H) x lib(M)": {
+    "status": "ok",
+    "mode": "memset(0) + *_opt 空指针检查 + memcpy + time_t 转换修复后正常运行",
+    "errors": []
+   }
+  },
+  "explicit_signal": "ASan 在合法输入上立即报 stack-overflow（来自 fuzz_verify_cert.c 显式 memset 0xFE 脏指针）或 MSan/ASan 捕获 memcmp 未初始化状态；非库变更所致。",
+  "silent_signal": null,
+  "verdict": "PASS",
+  "evidence_level": "B",
+  "checks": [
+   {
+    "check": "memset(0xFE) 与 memcmp 误用",
+    "pass": true,
+    "detail": "fuzz_verify_cert.c 显式 memset(0xFE) 改 memset(0) 并修 *_opt==NULL；fuzz_packet_id.c -memcmp +memcpy"
+   },
+   {
+    "check": "H 只改 harness",
+    "pass": true,
+    "detail": "projects/openvpn/fuzz_packet_id.c, projects/openvpn/fuzz_verify_cert.c"
+   },
+   {
+    "check": "与库版本无关",
+    "pass": true,
+    "detail": "库提交不含 harness"
+   }
+  ],
+  "budget_note": "未本地重跑；依据上游 diff 与代码分析。"
+ },
+ "urls": {
+  "M": "https://github.com/OpenVPN/openvpn/commit/5f7b1c548b69e0ba0c54bfb63c94243c4ffaea97",
+  "M_parent": "https://github.com/OpenVPN/openvpn/commit/8e9ebaa8dca386fb282a4be8ec8199046a7ab3ac",
+  "H": "https://github.com/google/oss-fuzz/commit/49f3c1e8e4abe0c1f739a00d1c2c5dd5966f065d"
+ }
+}

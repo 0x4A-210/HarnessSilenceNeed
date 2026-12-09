@@ -1,0 +1,59 @@
+From 2f5c7c3e7ff5b89a426e529dc8c42e1eee7ff000 Mon Sep 17 00:00:00 2001
+From: Ze Sheng <108382772+OwenSanzas@users.noreply.github.com>
+Date: Sat, 4 Apr 2026 15:07:59 -0500
+Subject: [PATCH] [apache-httpd] Fix fuzz_parse: add missing apr_pool_destroy
+ (#15260)
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+## Summary
+
+The fuzzer creates an APR memory pool with `apr_pool_create()` but never
+calls `apr_pool_destroy()`. The pool leaks on every fuzzer iteration.
+
+The correct APR lifecycle is: `apr_pool_initialize()` →
+`apr_pool_create()` → use → `apr_pool_destroy()` →
+`apr_pool_terminate()`. Other fuzzers in this project
+(`fuzz_addr_parse.c`, `fuzz_tokenize.c`) follow this pattern correctly.
+
+**Fix**: Add `apr_pool_destroy(v)` before `apr_pool_terminate()`.
+
+## Coverage comparison (60 seconds, empty seed corpus, ASan, libFuzzer)
+
+| Metric | Original | Fixed | Change |
+|--------|----------|-------|--------|
+| Edge coverage | 349 | 388 | **+11.17%** (+39 edges) |
+| Feature coverage | 1087 | 1261 | +16.01% (+174 features) |
+---
+ projects/apache-httpd/fuzz_parse.c | 9 +++++++--
+ 1 file changed, 7 insertions(+), 2 deletions(-)
+
+diff --git a/projects/apache-httpd/fuzz_parse.c b/projects/apache-httpd/fuzz_parse.c
+index fb87db532ad1..175df8451935 100644
+--- a/projects/apache-httpd/fuzz_parse.c
++++ b/projects/apache-httpd/fuzz_parse.c
+@@ -43,7 +43,11 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
+ 
+   apr_pool_initialize();
+   apr_pool_t *v = NULL;
+-  apr_pool_create(&v, NULL);
++  if (apr_pool_create(&v, NULL) != APR_SUCCESS) {
++    free(new_str);
++    apr_pool_terminate();
++    return 0;
++  }
+ 
+   int only_ascii = 1;
+   for (int i = 0; i < size; i++) {
+@@ -64,7 +68,8 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
+     ap_expr_parse(v, v, &val, new_str, NULL);
+   }
+ 
++  apr_pool_destroy(v);
+   apr_pool_terminate();
+   free(new_str);
+   return 0;
+-}
++}
+\ No newline at end of file
