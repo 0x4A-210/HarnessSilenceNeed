@@ -1,0 +1,138 @@
+{
+ "schema": "3.0",
+ "id": "REAL-46",
+ "label": "positive",
+ "need_visibility": "silent",
+ "degradation_type": "mix",
+ "mix_components": [
+  "configuration",
+  "lifecycle"
+ ],
+ "introduced_by_this_change": true,
+ "discovery_route": "derived",
+ "gt_source": "derived_from_upstream_diff",
+ "change_origin": "real",
+ "canonical_repo": "https://github.com/openssl/openssl.git",
+ "event_key": {
+  "harness": "projects/openssl/fuzz/server.c",
+  "gap_signature": "sha256:db9a529e779c7db4ee187a3c6c579cb63062a17c90451c20c9310be8635b66cb",
+  "harness_introduced_at": "c38bb72797916f2a0ab9906aad29162ca8d53546"
+ },
+ "uniqueness": {
+  "patch_id": "7fcbf5993cdb8d0396cb6c6056e3b47eb2c829b0"
+ },
+ "gap": {
+  "lines": [
+   "projects/openssl/build.sh:24",
+   "projects/openssl/build.sh:28-33",
+   "projects/openssl/fuzz/server.c:488-503",
+   "projects/openssl/fuzz/server.c:648-650"
+  ],
+  "blockers": [
+   {
+    "kind": "configuration_legacy_provider_module_not_configured_and_deployed",
+    "detail": "M=f5056577ba（\"Move legacy ciphers into the legacy provider\"）修改了 providers/implementations/ciphers/build.info 与 crypto/{bf,cast,des,idea,rc2,rc4,rc5,seed}/build.info，将 DES、Blowfish、IDEA、CAST5、RC2、RC4、RC5、SEED 8 组传统对称加密实现从默认静态并入 libcrypto.a 的 libimplementations.a 移至独立的动态 provider 模块 liblegacy.a（providers/legacy.so / legacy.dll）。既有的 projects/openssl/build.sh（5437679fbb，2017-11-01）在 ./config 中只传了 no-shared、既未传 --prefix=\"$OUT\" --libdir=lib，也从未将编译产出的 providers/legacy.so 复制到 $OUT/lib/ossl-modules/；同时在 M=f5056577ba 上，因 cipher_tdes_common.c 同时出现在 $TDES_1_GOAL 与 $DES_GOAL 中，Configure 阶段传 no-module 会直接报 cipher_tdes_common.o appears 2 times 失败，必须保持动态模块并由 build.sh 配置并部署 legacy.so 到 MODULESDIR。即便只修 fuzz/server.c 调用 OSSL_PROVIDER_load(NULL, \"legacy\")，没有 Fix A 部署模块文件时加载仍返回 NULL（探针 M_CURR_FIX_B_ONLY 实测 legacy_prov=0, evp_legacy_hits=0/7, REACHABLE=0, exit=0）。"
+   },
+   {
+    "kind": "lifecycle_legacy_provider_not_explicitly_loaded",
+    "detail": "同一笔 M 将上述 8 组传统加密算法从 providers/defltprov.c（\"default\" provider，crypto/provider_predefined.c 中 is_fallback=1，会自动加载）移出并放入 providers/legacyprov.c（\"legacy\" provider，crypto/provider_predefined.c 中 is_fallback=0，从不自动激活）。因此即使 build.sh 正确配置并部署了 providers/legacy.so 到 MODULESDIR，只要 harness 不在 FuzzerInitialize() 中显式调用 OSSL_PROVIDER_load(NULL, \"default\") 与 OSSL_PROVIDER_load(NULL, \"legacy\")（并在 FuzzerCleanup() 中配对卸载），OpenSSL 仍只使用 \"default\" provider；ssl_evp_cipher_fetch()（ssl/ssl_lib.c:5868-5870）在 ERR_set_mark()/ERR_pop_to_mark() 内吞掉失败并返回 NULL，ssl_load_ciphers()（ssl/ssl_ciph.c:328-333）静默置位 disabled_enc_mask |= SSL_RC4 | SSL_DES | SSL_IDEA | SSL_SEED，导致 fuzz/server.c 虽显式设置了 ALL:eNULL:@SECLEVEL=0，仍以退出码 0 静默拒绝所有传统密码套件握手（探针 M_CURR_FIX_A_ONLY 实测 evp_legacy_hits=0/7, tls_legacy_ciphers=0, out_rec=0x15 ALERT, REACHABLE=0, exit=0）。"
+   }
+  ]
+ },
+ "evidence": [
+  "M=f5056577ba08b3694aab2722eae1c97bf00acc80（2020-04-09，非 merge 单次提交，21 文件 +307/-194）同时修改 providers/implementations/ciphers/build.info、8 组传统加密算法的 build.info、providers/defltprov.c 与 providers/legacyprov.c，将 DES/BF/IDEA/CAST5/RC2/RC4/RC5/SEED 全部从默认内置的 default provider 迁出至按需加载的 legacy provider 模块。",
+  "harness 早于 M 存在：projects/openssl/build.sh 取自 google/oss-fuzz@5437679fbb（2017-11-01，最初建于 2016-12-16）；fuzz/server.c 取自 openssl@e5d4233fbd（2019-07-26，最初建于 2016-03-26，在 M^1 与 M 上逐字节相同）。",
+  "静音机制验证：ssl/ssl_lib.c:5868-5870 的 ssl_evp_cipher_fetch() 用 ERR_set_mark()/ERR_pop_to_mark() 吞掉 EVP_CIPHER_fetch 失败并返回 NULL；ssl/ssl_ciph.c:328-333 的 ssl_load_ciphers() 静默置位 disabled_enc_mask，使 server fuzzer 编译通过、无报错、以 exit=0 静默拒绝 RC4/IDEA/SEED/DES 握手（输出 TLS Fatal Alert 0x15）。",
+  "Level-A 真实静态库构建与 5 象限 2x2 消融实测（verification/probe.log，MinGW-W64 GCC 8.1.0，环境变量 OPENSSL_MODULES 未设置）：M_PREV_OLD=1 (evp 7/7, tls 15, negotiated=RC4-SHA, exit=0)；M_CURR_OLD=0 (evp 0/7, tls 0, out_rec=0x15, exit=0)；M_CURR_FIX_A_ONLY=0 (evp 0/7, tls 0, out_rec=0x15, exit=0)；M_CURR_FIX_B_ONLY=0 (legacy_prov=0, evp 0/7, tls 0, out_rec=0x15, exit=0)；M_CURR_FIX_BOTH=1 (legacy_prov=1, evp 7/7, tls 15, negotiated=RC4-SHA, exit=0)。"
+ ],
+ "rationale": {
+  "zh": "M=f5056577ba 在一次提交内同时引入了两道相互独立的门控：\n1. configuration 门控：8 组传统密码实现被移出静态并入 libcrypto.a 的 libimplementations.a，改为构建到独立动态模块 providers/legacy.so（Windows 为 legacy.dll），且 M 本身因 cipher_tdes_common.c 重复归属导致 no-module 配置报错，必须保持模块形式并由 build.sh 通过 --prefix=\"$OUT\" --libdir=lib 与复制 providers/legacy.so 至 $OUT/lib/ossl-modules/ 完成部署。\n2. lifecycle 门控：上述算法被移出自动回退加载的 \"default\" provider（is_fallback=1），放入从不自动激活的 \"legacy\" provider（is_fallback=0）。harness 必须在 FuzzerInitialize() 中显式调用 OSSL_PROVIDER_load(NULL, \"default\") 与 OSSL_PROVIDER_load(NULL, \"legacy\")，并在 FuzzerCleanup() 中配对卸载。\n\n5 象限 2x2 消融实测证明：只修 Fix A（M_CURR_FIX_A_ONLY）或只修 Fix B（M_CURR_FIX_B_ONLY）均无法恢复可达（均输出 REACHABLE=0, exit=0），必须同时应用 Fix A 与 Fix B（M_CURR_FIX_BOTH）才恢复 REACHABLE=1。",
+  "en": "Single upstream commit M=f5056577ba simultaneously introduced two independent gates: (1) configuration: moving the 8 legacy cipher implementations out of libimplementations.a into a separate loadable module (providers/legacy.so) that old build.sh never configures (--prefix/--libdir) or deploys to MODULESDIR; and (2) lifecycle: moving those algorithms out of the auto-loaded fallback 'default' provider into the non-fallback 'legacy' provider, which old fuzz/server.c never loads/unloads via OSSL_PROVIDER_load/OSSL_PROVIDER_unload. On M, ssl_evp_cipher_fetch() swallows the lookup failure inside ERR_set_mark()/ERR_pop_to_mark(), so the fuzzer compiles and exits 0 silently with 0% reachability. Five-quadrant 2x2 ablation against real compiled OpenSSL static libraries confirms neither Fix A alone nor Fix B alone restores reachability; only fixing both restores REACHABLE=1."
+ },
+ "verification": {
+  "strict_git": {
+   "M": "f5056577ba08b3694aab2722eae1c97bf00acc80",
+   "M_parent": "cc45a884bd499e8b84de0c0133746591c3712f4c",
+   "M_on_mainline": true,
+   "M_date": "2020-04-09",
+   "M_subject": "Move legacy ciphers into the legacy provider",
+   "harness_exists_at": [
+    "google/oss-fuzz 5437679fbb46d20fda455779fac9063d8e21d40f (2017-11-01, projects/openssl/build.sh)",
+    "openssl e5d4233fbd07eac52227c7ec5f479a46f15914bf (2019-07-26, fuzz/server.c)"
+   ],
+   "H": null,
+   "H_date": null,
+   "H_subject": null,
+   "note": "gt_source=derived_from_upstream_diff；verification/harness_fix.diff 为基于真实 M 与既有 harness 编写的参考修复。"
+  },
+  "ablation_5quadrants": {
+   "M_PREV_OLD": {
+    "reachable": 1,
+    "exit": 0,
+    "evp_legacy_hits": "7/7",
+    "tls_legacy_ciphers": 15,
+    "server_hello": 1,
+    "negotiated": "RC4-SHA"
+   },
+   "M_CURR_OLD": {
+    "reachable": 0,
+    "exit": 0,
+    "evp_legacy_hits": "0/7",
+    "tls_legacy_ciphers": 0,
+    "server_hello": 0,
+    "negotiated": "ALERT"
+   },
+   "M_CURR_FIX_A_ONLY": {
+    "reachable": 0,
+    "exit": 0,
+    "evp_legacy_hits": "0/7",
+    "tls_legacy_ciphers": 0,
+    "server_hello": 0,
+    "negotiated": "ALERT"
+   },
+   "M_CURR_FIX_B_ONLY": {
+    "reachable": 0,
+    "exit": 0,
+    "evp_legacy_hits": "0/7",
+    "tls_legacy_ciphers": 0,
+    "server_hello": 0,
+    "negotiated": "ALERT"
+   },
+   "M_CURR_FIX_BOTH": {
+    "reachable": 1,
+    "exit": 0,
+    "evp_legacy_hits": "7/7",
+    "tls_legacy_ciphers": 15,
+    "server_hello": 1,
+    "negotiated": "RC4-SHA"
+   }
+  },
+  "verdict": "PASS",
+  "evidence_level": "A",
+  "explicit_signal": null,
+  "silent_signal": "ssl_evp_cipher_fetch() 在 ERR_set_mark()/ERR_pop_to_mark() 内吞掉 EVP_CIPHER_fetch 失败并返回 NULL，编译构建与运行均以 exit=0 静默完成，但 evp_legacy_hits 从 7/7 降至 0/7、tls_legacy_ciphers 从 15 降至 0、server_hello 从 1 降至 0（REACHABLE=0）。",
+  "compile_matrix": {
+   "h(M^1) x lib(M^1)": {
+    "status": "ok",
+    "mode": "[M_PREV_OLD] Level-A 实测 compile_rc=0 run_rc=0 evp_legacy_hits=7/7 tls_legacy_ciphers=15 server_hello=1 negotiated=RC4-SHA REACHABLE=1 exit=0",
+    "errors": []
+   },
+   "h(M^1) x lib(M)": {
+    "status": "ok",
+    "mode": "[M_CURR_OLD] 静默退化：Level-A 实测 evp_legacy_hits=0/7 tls_legacy_ciphers=0 server_hello=0 negotiated=ALERT REACHABLE=0 exit=0（2x2 消融单修 A 或 B 均仍为 0/0）",
+    "errors": []
+   },
+   "h(H) x lib(M)": {
+    "status": "ok",
+    "mode": "[M_CURR_FIX_BOTH] Level-A 实测同步修复构建配置与 legacy provider 加载后 evp_legacy_hits=7/7 tls_legacy_ciphers=15 server_hello=1 negotiated=RC4-SHA REACHABLE=1 exit=0",
+    "errors": []
+   }
+  }
+ },
+ "urls": {
+  "M": "https://github.com/openssl/openssl/commit/f5056577ba08b3694aab2722eae1c97bf00acc80",
+  "M_parent": "https://github.com/openssl/openssl/commit/cc45a884bd499e8b84de0c0133746591c3712f4c",
+  "harness_build_sh": "https://github.com/google/oss-fuzz/blob/5437679fbb46d20fda455779fac9063d8e21d40f/projects/openssl/build.sh",
+  "harness_server_c": "https://github.com/openssl/openssl/blob/e5d4233fbd07eac52227c7ec5f479a46f15914bf/fuzz/server.c"
+ }
+}

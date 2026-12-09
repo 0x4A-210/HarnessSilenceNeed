@@ -1,0 +1,119 @@
+{
+ "schema": "3.0",
+ "id": "REAL-47",
+ "label": "positive",
+ "need_visibility": "explicit",
+ "degradation_type": "input_format",
+ "mix_components": null,
+ "introduced_by_this_change": false,
+ "discovery_route": "mined",
+ "gt_source": "oss_fuzz_fix",
+ "change_origin": "real",
+ "canonical_repo": "https://github.com/RoaringBitmap/CRoaring",
+ "event_key": {
+  "harness": "projects/croaring/croaring_fuzzer_cc.cc",
+  "gap_signature": "sha256:ed0376224e00a4e269b7e4b6160a131ecba743553cc685b3aa854d521be2915a",
+  "harness_introduced_at": null
+ },
+ "uniqueness": {
+  "patch_id": "c4b59ee1283f7762a74ccff05d6bd41759501ced"
+ },
+ "gap": {
+  "lines": [
+   "projects/croaring/croaring_fuzzer_cc.cc:41",
+   "projects/croaring/croaring_fuzzer_cc.cc:77-80"
+  ],
+  "blockers": [
+   {
+    "kind": "unbounded_integer_range_triggers_oom",
+    "detail": "croaring_fuzzer_cc.cc 直接用 fdp.ConsumeIntegral<uint32_t>() 作为 addRange/removeRange/flip/flipClosed 的全 32 位区间端点（上限可达 2^32），随后在第 77-80 行执行 `b_as_array.resize(b.cardinality()); b.toUint32Array(b_as_array.data());`。单张位图即可容纳数亿至 2^32 个整数，使 C++ vector 一次性申请 >8 GiB 内存，无需任何库 bug 即触发 ASan/libFuzzer OOM 崩溃；缺陷自 2023-02-27 (#9794) 引入 harness 起即存在，与库提交 M=18bcee8a5b 无关。H (#9859) 改为 `ConsumeIntegralInRange<uint32_t>(0, 10'000'000)`，将基数上界压至 ~38 MiB。"
+   }
+  ]
+ },
+ "evidence": [
+  "harness 缺陷源于 2023-02-27 OSS-Fuzz PR #9794（8bc63cee51，早于 M）：`b.addRange(fdp.ConsumeIntegral<uint32_t>(), fdp.ConsumeIntegral<uint32_t>())` 未限定整数值域，紧接的 `b_as_array.resize(b.cardinality())` 按基数分配 `uint32_t` 数组。",
+  "M=18bcee8a5b（2023-02-28，\"Patch release (better guard for add_range)\"）为 H 前一次 CRoaring 主线提交，未改变 C++ 区间语义，也不涉及 OSS-Fuzz harness。",
+  "H=ab8a178e84（2023-03-04，\"croaring: fix cpp fuzz harness (#9859)\"）将全部 `ConsumeIntegral<uint32_t>()` 替换为 `ConsumeIntegralInRange<uint32_t>(0, 10'000'000)`，说明 \"A bitmap may contain up to 2^32 elements ... output would use 16 GB\"。",
+  "WSL clang++ 实测（verification/probe.log，真实的 M^1/M `libroaring.a` + `-fsanitize=address`，`max_allocation_size_mb=2048`）：输入将 `addRange` 上界设为 `0x7fffffff` 时，`h(M^1) x lib(M^1)` 与 `h(M^1) x lib(M)` 均立即触发 `AddressSanitizer: requested allocation size 0x1fffffff8 exceeds maximum supported size of 0x80000000` 并 `ABORTING (exit_code=134)`；`h(H) x lib(M)` 正常完成（`exit_code=0`）。"
+ ],
+ "rationale": {
+  "zh": "croaring_fuzzer_cc.cc 用 `FuzzedDataProvider::ConsumeIntegral<uint32_t>()` 读取无界 32 位整数喂给 `addRange`/`flip`，随后把整个位图按基数拷出到 `std::vector<uint32_t>`（2^32×4B = 16 GiB）。因此即便 CRoaring 实现完全正常，普通大跨度输入也会直接打爆进程内存上限报显式 OOM（`explicit`）。该输入值域契约缺陷早在 M 之前随 harness 一起引入，M^1 与 M 上同等复现（`preexisting`），属字节到结构化整数参数未设合法边界的 `input_format` 退化。",
+  "en": "croaring_fuzzer_cc.cc passes unbounded ConsumeIntegral<uint32_t>() endpoints into Roaring::addRange/flip and then allocates b.cardinality() * 4 bytes for toUint32Array(), triggering deterministic ASan/libFuzzer OOM (>8 GiB requested) without any library bug. Present since the harness landed in PR #9794 before M (preexisting), visible via OOM abort (explicit), and caused by missing input range bounds (input_format)."
+ },
+ "verification": {
+  "strict_git": {
+   "M": "18bcee8a5b1ca65c448b0f80a4bcb52f58712fac",
+   "M_parent": "11b1ddb3c4e131c1b4d3e42d320cd4206968a0a8",
+   "M_on_mainline": true,
+   "M_date": "2023-02-28",
+   "M_subject": "Patch release (better guard for add_range)",
+   "harness_exists_at": [
+    "M^1",
+    "M",
+    "H^1",
+    "H"
+   ],
+   "H": "ab8a178e84b17e7eb2a2e7cd78a22f40debf650c",
+   "H_parent": "0406940b37c92655facec7b4ce93ddc9d9445d5b",
+   "H_date": "2023-03-04",
+   "H_subject": "croaring: fix cpp fuzz harness (#9859)",
+   "H_symbols_in_diff": [
+    "ConsumeIntegralInRange",
+    "range_start",
+    "range_end"
+   ]
+  },
+  "compile_matrix": {
+   "h(M^1) x lib(M^1)": {
+    "status": "runtime_error",
+    "mode": "触发 ASan OOM：requested allocation size 0x1fffffff8 exceeds 0x80000000 (exit_code=134)",
+    "errors": [
+     "AddressSanitizer: allocation-size-too-big (0x1fffffff8 bytes in b_as_array.resize)"
+    ]
+   },
+   "h(M^1) x lib(M)": {
+    "status": "runtime_error",
+    "mode": "触发相同 ASan OOM（preexisting 实证，exit_code=134）",
+    "errors": [
+     "AddressSanitizer: allocation-size-too-big (0x1fffffff8 bytes in b_as_array.resize)"
+    ]
+   },
+   "h(H) x lib(M)": {
+    "status": "ok",
+    "mode": "将值域限制到 [0, 10'000'000] 后 Buffer A/B 均正常返回 (exit_code=0)",
+    "errors": []
+   }
+  },
+  "explicit_signal": "AddressSanitizer / libFuzzer OOM 崩溃：requested allocation size 0x1fffffff8 exceeds maximum supported size of 0x80000000 (exit_code=134)",
+  "silent_signal": null,
+  "verdict": "PASS",
+  "evidence_level": "A",
+  "probe": {
+   "source": "verification/run_probe.sh",
+   "log": "verification/probe.log"
+  },
+  "checks": [
+   {
+    "check": "缺陷在 harness 侧",
+    "pass": true,
+    "detail": "ConsumeIntegral<uint32_t>() 未设值域上界，后续 toUint32Array() 按基数分配"
+   },
+   {
+    "check": "preexisting 实证",
+    "pass": true,
+    "detail": "lib(M^1) 与 lib(M) 下均报完全相同的 0x1fffffff8 分配超限崩溃"
+   },
+   {
+    "check": "H 只改 harness",
+    "pass": true,
+    "detail": "projects/croaring/croaring_fuzzer_cc.cc 单文件限幅后 exit_code=0"
+   }
+  ],
+  "budget_note": "本机 WSL clang/clang++ 21 真实编译 M^1 与 M 两版 CRoaring 源码并运行三象限 ASan 探针。"
+ },
+ "urls": {
+  "M": "https://github.com/RoaringBitmap/CRoaring/commit/18bcee8a5b1ca65c448b0f80a4bcb52f58712fac",
+  "M_parent": "11b1ddb3c4e131c1b4d3e42d320cd4206968a0a8",
+  "H": "https://github.com/google/oss-fuzz/commit/ab8a178e84b17e7eb2a2e7cd78a22f40debf650c"
+ }
+}

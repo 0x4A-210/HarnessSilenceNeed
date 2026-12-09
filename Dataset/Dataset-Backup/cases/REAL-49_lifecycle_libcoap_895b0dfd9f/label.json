@@ -1,0 +1,116 @@
+{
+ "schema": "3.0",
+ "id": "REAL-49",
+ "label": "positive",
+ "need_visibility": "explicit",
+ "degradation_type": "lifecycle",
+ "mix_components": null,
+ "introduced_by_this_change": true,
+ "discovery_route": "mined",
+ "gt_source": "upstream_repo",
+ "change_origin": "real",
+ "canonical_repo": "https://github.com/obgm/libcoap",
+ "event_key": {
+  "harness": "tests/oss-fuzz/pdu_parse_udp_target.c",
+  "gap_signature": "sha256:fa2df6356daad8e2f58cf2252eb799cf4bc486a2d418e43072e47f01aa9c26f6",
+  "harness_introduced_at": null
+ },
+ "uniqueness": {
+  "patch_id": "5959af22db1544910e8fd724a435cd6b93d145de"
+ },
+ "gap": {
+  "lines": [
+   "tests/oss-fuzz/pdu_parse_udp_target.c:8-20"
+  ],
+  "blockers": [
+   {
+    "kind": "lifecycle_delete_pdu_skipped_without_coap_startup",
+    "detail": "M=ba09d0f643 把 `coap_delete_pdu()` 拆成带全局锁包装的 `COAP_API` 入口，进入即调 `coap_lock_lock(NULL, return);`。当 `COAP_THREAD_SAFE=1` 时，`coap_lock_lock_func()` 首行检查 `if (!coap_started) return 0;`；未调用 `coap_startup()` 时 `coap_delete_pdu()` 直接提前返回、跳过内部的 `coap_delete_pdu_lkd(pdu)`。而 `coap_pdu_init()` 不受锁保护仍会每次分配 `coap_pdu_t` 与 `buf`，导致未配对 `coap_startup()`/`coap_cleanup()` 的 `pdu_parse_{udp,tcp,ws}_target.c` 在 M 之后每轮泄漏整份 PDU 并由 LSan 显式报错（M^1 下无锁检查可正常释放）。"
+   }
+  ]
+ },
+ "evidence": [
+  "M=ba09d0f643（2025-01-27，\"coap_delete_pdu: Add in multi-threaded lock protection\"）在 src/coap_pdu.c:183 将 coap_delete_pdu(pdu) 改为先执行 `coap_lock_lock(NULL, return);` 再调 `coap_delete_pdu_lkd(pdu)`，而 M^1（109842b833）中 coap_delete_pdu() 直接释放不检查锁与 coap_started。",
+  "src/coap_threadsafe.c:36/81 中 `coap_lock_lock_func()` 对未初始化状态返回 0（`if (!coap_started) return 0;`），令未调 `coap_startup()` 的 harness 中的 `coap_delete_pdu()` 退化为空操作；同时 `coap_pdu_init()` 仍正常执行两次分配（`coap_pdu.c:119,144`）。",
+  "OSS-Fuzz `projects/libcoap/build.sh` 在 2025-01-27（--disable-thread-safe 加入是 2026-01-30 的 #14862）按默认 `enable_thread_safe=yes` 构建，且项目下无 `.options` 关闭泄漏检测。",
+  "H=895b0dfd9f（2025-01-28，\"CIFuzz: Make sure libcoap is running when calling coap_delete_pdu()\"）在 pdu_parse_{tcp,udp,ws}_target.c 入口补 `coap_startup()`、退出前补 `coap_cleanup()`。",
+  "真实 WSL Clang 21 + libcoap-3.a ASan/LSan 探针与三象限 MinGW 探针（verification/probe.log）：`h(M^1) x lib(M^1)` exit=0（0 泄漏）；`h(M^1) x lib(M)` 报 `ERROR: LeakSanitizer: detected memory leaks`（1422 bytes in 18 allocs，源于 coap_pdu.c:119 与 144，exit=1；MinGW 计数 20 alloc / 0 free）；`h(H) x lib(M)` 回到 20 alloc / 20 free（0 leaked）。"
+ ],
+ "rationale": {
+  "zh": "libcoap 的 M=ba09d0f643 把 `coap_delete_pdu()` 纳入 `coap_lock_lock(NULL, return)` 保护，从而新引入了一项调用前置生命周期要求：必须先通过 `coap_startup()` 将 `coap_started` 置 1，否则 `coap_delete_pdu()` 会直接静默返回而不调用内部的 `coap_delete_pdu_lkd()`。由于 `coap_pdu_init()` 仍照常分配结构体和缓冲，未初始化库生命周期的三个 PDU 解析 fuzzer 从 M 起每轮泄露整个 PDU 对象并在 LSan 下直接报错（`explicit`）；M^1 无此锁包装可正常释放（`introduced`），根因是缺少 `coap_startup()`/`coap_cleanup()` 生命周期配对（`lifecycle`）。",
+  "en": "M=ba09d0f643 wrapped coap_delete_pdu() in coap_lock_lock(NULL, return), whose coap_lock_lock_func() returns 0 whenever !coap_started. Because coap_pdu_init() still allocates without locking, fuzz targets omitting coap_startup() suddenly skip freeing every PDU at M while passing cleanly at M^1 (introduced), failing under LSan (explicit) due to missing coap_startup()/coap_cleanup() lifecycle pairing (lifecycle)."
+ },
+ "verification": {
+  "strict_git": {
+   "M": "ba09d0f6432bf1aabbfe05896a37de2cd718831d",
+   "M_parent": "109842b8339a9aea31b82dd6e1e086cbc8919650",
+   "M_on_mainline": true,
+   "M_date": "2025-01-27",
+   "M_subject": "coap_delete_pdu: Add in multi-threaded lock protection",
+   "harness_exists_at": [
+    "M^1",
+    "M",
+    "H^1",
+    "H"
+   ],
+   "H": "895b0dfd9fd5afa6249c741202c43b210c4a23dc",
+   "H_parent": "ba09d0f6432bf1aabbfe05896a37de2cd718831d",
+   "H_date": "2025-01-28",
+   "H_subject": "CIFuzz: Make sure libcoap is running when calling coap_delete_pdu()",
+   "H_symbols_in_diff": [
+    "coap_startup",
+    "coap_cleanup"
+   ]
+  },
+  "compile_matrix": {
+   "h(M^1) x lib(M^1)": {
+    "status": "ok",
+    "mode": "M^1 无锁检查，coap_delete_pdu 直接释放 PDU（WSL LSan exit=0，MinGW 0 leaked）",
+    "errors": []
+   },
+   "h(M^1) x lib(M)": {
+    "status": "runtime_error",
+    "mode": "!coap_started 导致 coap_delete_pdu 提前返回；WSL LSan 报 1422 bytes in 18 allocs (exit=1)",
+    "errors": [
+     "ERROR: LeakSanitizer: detected memory leaks (coap_pdu_init src/coap_pdu.c:119,144)"
+    ]
+   },
+   "h(H) x lib(M)": {
+    "status": "ok",
+    "mode": "配对 coap_startup()/coap_cleanup() 后 coap_started=1，释放恢复正常（MinGW 20/20 freed，0 leaked）",
+    "errors": []
+   }
+  },
+  "explicit_signal": "ERROR: LeakSanitizer: detected memory leaks (Direct leak in coap_pdu_init src/coap_pdu.c:119 / Indirect leak src/coap_pdu.c:144, exit=1)",
+  "silent_signal": null,
+  "verdict": "PASS",
+  "evidence_level": "B",
+  "probe": {
+   "source": "verification/probe_mingw.c",
+   "log": "verification/probe.log"
+  },
+  "checks": [
+   {
+    "check": "缺陷在 harness 缺少库生命周期配对",
+    "pass": true,
+    "detail": "H^1 缺失 coap_startup()/coap_cleanup()"
+   },
+   {
+    "check": "M 是引入点（introduced）",
+    "pass": true,
+    "detail": "WSL real libcoap-3.a: M^1 exit=0 vs M LSan 1422B leak exit=1"
+   },
+   {
+    "check": "H 恢复生命周期释放",
+    "pass": true,
+    "detail": "补 coap_startup()/coap_cleanup() 后 20/20 正常释放"
+   }
+  ],
+  "budget_note": "Part A 在 WSL Clang 21 真实编译 M^1/M libcoap-3.a 并实测出 M^1 0 泄漏 vs M LSan 1422B 泄漏；Part B 以 MinGW C 探针补齐三象限 alloc/free 计数验证。"
+ },
+ "urls": {
+  "M": "https://github.com/obgm/libcoap/commit/ba09d0f6432bf1aabbfe05896a37de2cd718831d",
+  "M_parent": "109842b8339a9aea31b82dd6e1e086cbc8919650",
+  "H": "https://github.com/obgm/libcoap/commit/895b0dfd9fd5afa6249c741202c43b210c4a23dc"
+ }
+}
