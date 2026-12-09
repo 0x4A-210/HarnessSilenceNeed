@@ -1,0 +1,121 @@
+{
+ "schema": "3.0",
+ "id": "REAL-33",
+ "label": "positive",
+ "need_visibility": "explicit",
+ "degradation_type": "configuration",
+ "mix_components": null,
+ "introduced_by_this_change": false,
+ "discovery_route": "mined",
+ "gt_source": "oss_fuzz_fix",
+ "change_origin": "real",
+ "canonical_repo": "https://github.com/hathach/tinyusb",
+ "event_key": {
+  "harness": "projects/tinyusb/build.sh",
+  "gap_signature": "sha256:d8106578574a961d96a1be5d8727179ca4e8d5624cb0c585f836bf4ebfefbcac",
+  "harness_introduced_at": null
+ },
+ "uniqueness": {
+  "patch_id": "4e190ac693a0878d0aa59becfa60760656bd211b"
+ },
+ "gap": {
+  "lines": [
+   "COVERAGE_FLAGS ?= -fsanitize-coverage=trace-pc-guard",
+   "SANITIZER_FLAGS ?= -fsanitize=fuzzer -fsanitize=address",
+   "CFLAGS += $(COVERAGE_FLAGS) $(SANITIZER_FLAGS)"
+  ],
+  "blockers": [
+   {
+    "kind": "harness_makefile_overrides_sanitizer_and_engine",
+    "detail": "tinyusb 每个 fuzz 目标的 Makefile 都 include test/fuzz/make.mk，那里用 `?=` 给 COVERAGE_FLAGS 与 SANITIZER_FLAGS 设默认值（-fsanitize-coverage=trace-pc-guard、-fsanitize=fuzzer -fsanitize=address），再 `CFLAGS += $(COVERAGE_FLAGS) $(SANITIZER_FLAGS)`。OSS-Fuzz 已经通过 $CFLAGS / $LIB_FUZZING_ENGINE 选好了插桩与引擎，`?=` 只在环境未设置时才生效，于是 make 把 ASan 和 libFuzzer 又叠了一层：msan / ubsan / coverage 构建下 clang 直接拒绝（invalid argument -fsanitize=address not allowed with -fsanitize=memory）；net_ncm 更硬，它不 include make.mk，自己写死 -fsanitize=fuzzer 与 -fsanitize=address，在 centipede 下导不出 PC 表，check_build 报 Could not get PCTable，整个项目构建失败。"
+   }
+  ]
+ },
+ "evidence": [
+  "tinyusb test/fuzz/make.mk（M=853cbff468cd，见 verification/make_mk_excerpt.mk）开头即 `COVERAGE_FLAGS ?= -fsanitize-coverage=trace-pc-guard`、`SANITIZER_FLAGS ?= -fsanitize=fuzzer -fsanitize=address`，随后 `CFLAGS += $(COVERAGE_FLAGS) $(SANITIZER_FLAGS)`",
+  "H=1671dec36453（2026-08-12，#15988）在 build.sh 里 `export COVERAGE_FLAGS=\"\"` / `export SANITIZER_FLAGS=\"\"`，并为 net_ncm 单独传 `FUZZ_FLAGS=\"$LIB_FUZZING_ENGINE -lc++\"`；提交说明写明 msan 构建被塞进 -fsanitize=address、centipede 下 net_ncm 报 Could not get PCTable",
+  "本地探针（verification/probe.log）：clang -fsanitize=memory -fsanitize=address -c t.c 报 invalid argument -fsanitize=address not allowed with -fsanitize=memory，H 描述的冲突可复现"
+ ],
+ "rationale": {
+  "zh": "tinyusb 的 fuzz 目标不是由 OSS-Fuzz 的编译命令直接构建，而是走项目自带的 Makefile。test/fuzz/make.mk 用 `?=` 把插桩方式（trace-pc-guard）、引擎（-fsanitize=fuzzer）和 sanitizer（address）写成默认值，再无条件 `CFLAGS +=`。`?=` 只在变量为空时生效，而 OSS-Fuzz 恰恰通过 $CFLAGS / $LIB_FUZZING_ENGINE 指定这两件事，于是 make 里多叠了一层 ASan 和一份 libFuzzer：msan / ubsan / coverage 构建下 clang 拒绝 -fsanitize=memory 与 -fsanitize=address 并存，编译阶段就失败；net_ncm 不 include make.mk、自己写死 -fsanitize=fuzzer，在 centipede 下报 Could not get PCTable，整项目构建失败。库没变、目标代码没变，坏的是 harness 把构建参数的所有权从 OSS-Fuzz 手里抢走了。H 把两个变量导出成空串把所有权交还，并对 net_ncm 单独覆盖。",
+  "en": "The tinyusb fuzz targets are built through the project own Makefiles. test/fuzz/make.mk sets COVERAGE_FLAGS / SANITIZER_FLAGS with ?= defaults (-fsanitize-coverage=trace-pc-guard, -fsanitize=fuzzer -fsanitize=address) and then appends them to CFLAGS unconditionally. Since ?= only fires when the variable is unset, and OSS-Fuzz already chooses instrumentation and engine through $CFLAGS / $LIB_FUZZING_ENGINE, the build asks for ASan and libFuzzer twice: with SANITIZER=memory or undefined clang rejects the combination, and the net_ncm target (hardcoded -fsanitize=fuzzer, never consults $LIB_FUZZING_ENGINE) cannot export a PC table under centipede, so check_build fails the project. The library never changed; the harness recipe took ownership of flags it does not own. H hands it back by exporting both variables empty and overriding net_ncm."
+ },
+ "verification": {
+  "strict_git": {
+   "M": "853cbff468cde5821447ecc92063acf11d3e696e",
+   "M_parent": "f3021b337fcea154b898489c417d428c92f88e92",
+   "M_on_mainline": true,
+   "M_date": "2026-08-12",
+   "M_subject": "hw/bsp/lpc55: implement board_get_unique_id from flash PFR UUID",
+   "harness_exists_at": [
+    "M^1",
+    "M",
+    "H^1",
+    "H"
+   ],
+   "H": "1671dec36453cdf32bbde283fab9dc005ac2bf2d",
+   "H_date": "2026-08-12",
+   "H_subject": "tinyusb: fix build (#15988)",
+   "H_symbols_in_diff": [
+    "COVERAGE_FLAGS",
+    "SANITIZER_FLAGS",
+    "FUZZ_FLAGS"
+   ]
+  },
+  "compile_matrix": {
+   "h(M^1) x lib(M^1)": {
+    "status": "compile_error",
+    "mode": "缺陷在 M 之前已存在（与库版本无关）：非 ASan sanitizer（memory/undefined/coverage）及 centipede 下因 make.mk 叠加 -fsanitize=address、net_ncm 写死 -fsanitize=fuzzer 而同样构建失败（仅默认 ASan 恰好与硬编码值重合）",
+    "errors": [
+     "clang: error: invalid argument -fsanitize=address not allowed with -fsanitize=memory",
+     "centipede: net_ncm 报 Could not get PCTable"
+    ]
+   },
+   "h(M^1) x lib(M)": {
+    "status": "compile_error",
+    "mode": "SANITIZER=memory / undefined / coverage 构建时 make.mk 仍叠加 -fsanitize=address",
+    "errors": [
+     "clang: error: invalid argument -fsanitize=address not allowed with -fsanitize=memory",
+     "centipede: net_ncm 报 Could not get PCTable"
+    ]
+   },
+   "h(H) x lib(M)": {
+    "status": "ok",
+    "mode": "COVERAGE_FLAGS / SANITIZER_FLAGS 置空，net_ncm 用 $LIB_FUZZING_ENGINE -lc++",
+    "errors": []
+   }
+  },
+  "explicit_signal": "编译期错误：clang 拒绝 -fsanitize=memory 与 -fsanitize=address 并存；centipede 下 check_build 报 Could not get PCTable。",
+  "silent_signal": null,
+  "verdict": "PASS",
+  "evidence_level": "B",
+  "checks": [
+   {
+    "check": "make.mk 用 ?= 设默认插桩",
+    "pass": true,
+    "detail": "COVERAGE_FLAGS ?= / SANITIZER_FLAGS ?= 之后 CFLAGS += 两者"
+   },
+   {
+    "check": "net_ncm 绕过引擎",
+    "pass": true,
+    "detail": "Makefile 里 FUZZ_FLAGS := -fsanitize=fuzzer，不引用 $LIB_FUZZING_ENGINE"
+   },
+   {
+    "check": "H 把所有权交回 OSS-Fuzz",
+    "pass": true,
+    "detail": "export COVERAGE_FLAGS 与 SANITIZER_FLAGS 为空，net_ncm 覆盖 FUZZ_FLAGS"
+   },
+   {
+    "check": "冲突可复现",
+    "pass": true,
+    "detail": "clang -fsanitize=memory -fsanitize=address 报 invalid argument"
+   }
+  ],
+  "budget_note": "未在容器内跑完整 tinyusb 构建（需 arm-none-eabi 工具链与 per-target get-deps）；冲突用 clang 单命令复现，其余依据 make.mk 与 H 的说明。"
+ },
+ "urls": {
+  "M": "https://github.com/hathach/tinyusb/commit/853cbff468cde5821447ecc92063acf11d3e696e",
+  "M_parent": "https://github.com/hathach/tinyusb/commit/f3021b337fcea154b898489c417d428c92f88e92",
+  "H": "https://github.com/google/oss-fuzz/commit/1671dec36453cdf32bbde283fab9dc005ac2bf2d"
+ }
+}
