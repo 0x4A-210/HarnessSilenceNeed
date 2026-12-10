@@ -1,0 +1,128 @@
+{
+ "schema": "3.0",
+ "id": "REAL-39",
+ "label": "positive",
+ "need_visibility": "silent",
+ "degradation_type": "lifecycle",
+ "mix_components": null,
+ "introduced_by_this_change": false,
+ "discovery_route": "mined",
+ "gt_source": "oss_fuzz_fix",
+ "change_origin": "no_upstream_vcs",
+ "canonical_repo": "https://dl.xpdfreader.com/",
+ "change_kind": "harness_introduced",
+ "event_key": {
+  "harness": "projects/xpdf/fuzz_JBIG2.cc",
+  "gap_signature": "sha256:97fda87fe44b0d5171ffa07ee4844bdd0b9f69269c67962f9608d000a15735c1",
+  "harness_introduced_at": "1414080bf70abc759e614331dd0c84ff5efa929a"
+ },
+ "uniqueness": {
+  "patch_id": "1574f772f183c5fca994b76121844310962cedb4"
+ },
+ "gap": {
+  "lines": [
+   "      Object currentObj;",
+   "      for (int i = 0; i < objNums; ++i)",
+   "      }",
+   "      currentObj.free();   // 位于 for 循环之外"
+  ],
+  "blockers": [
+   {
+    "kind": "resource_leak_per_iteration",
+    "detail": "fuzz_JBIG2.cc 在 `for (i in 0..objNums)` 循环体内调用 `xref->fetch(i, 0, &currentObj)`，每一轮都把 `currentObj` 覆盖成新对象；但释放语句 `currentObj.free()` 写在循环**外面**，只对最后一次 fetch 的对象生效。于是每轮泄漏 objNums-1 个 Object（流对象内含 MemStream 与 JBIG2 解码上下文）。该 target 的 `fuzz_JBIG2.options` 里有 `[libfuzzer] detect_leaks=0`，LSan 被关闭，泄漏从不产生报告；覆盖率与 corpus 也不受影响，因此从 2022-04 到 2026-07 的四年多里没有任何告警。"
+   }
+  ]
+ },
+ "evidence": [
+  "h(H^1) 的 projects/xpdf/fuzz_JBIG2.cc 第 74-82 行：`Object currentObj;` 之后是 `for (int i = 0; i < objNums; ++i) { if (xref->fetch(i, 0, &currentObj)->isStream()) { currentObj.getStream()->reset(); } }`，`currentObj.free();` 在右花括号之外，整段只有这一处释放。",
+  "GitHub API 的文件历史只有两条：1414080bf7（2022-04-07，「Separate JBIG2 fuzzer」）新增该文件并带着循环外 free；1062c74757（2026-07-14）修它。缺陷行在 H^1 与引入点逐字相同。",
+  "projects/xpdf/fuzz_JBIG2.options 的内容是 `[libfuzzer]` + `detect_leaks=0`（27 字节），由 87129f6972（2022-04-12，「Setting leak options for JBIG2 fuzzer」）新增，至今仍在仓库中。这是「泄漏确实存在、但选择不告警」的直接书面证据：如果泄漏不存在，不需要专门关掉检测。",
+  "H=1062c74757 只改一个文件、+1/−1：把 `currentObj.free();` 从 for 循环外移到循环内最后一行的位置。提交正文写着「Objects should be freed as often as they are created.」，并注明经 Xpdf 作者 Derek B. Noonburg 讨论认可。",
+  "projects/xpdf/build.sh 构建 fuzz_JBIG2（`$CXX ... fuzz_JBIG2.cc`），所以该 target 一直在产出二进制并参与 fuzzing；泄漏不导致崩溃，进程正常返回 0。",
+  "同一项目下 fuzz_pdfload.options 也是同样内容（27 字节），说明这不是单点笔误，而是该项目对 PDF 解析类 target 的统一做法：先关泄漏检测把 fuzzing 跑起来。"
+ ],
+ "rationale": {
+  "zh": "这是「资源每轮泄漏，但检测被永久关掉」的典型静默退化。\\n\\n缺陷本体很直白：xref->fetch() 每轮把 currentObj 覆盖成新对象，而唯一的释放语句写在 for 循环外，只有最后一次生效，其余全部泄漏。修复只需把这一行移进循环（+1/−1）。\\n\\n为什么记 silent：同目录的 fuzz_JBIG2.options 里写着 detect_leaks=0。libFuzzer 读到它就不启用 LSan，因此这个泄漏在 OSS-Fuzz 上从来不会产生报告；覆盖率不降、corpus 正常增长、进程退出码 0，三类告警一个都不触发。87129f6972 这个提交本身就是证据——泄漏被 LSan 报过、挡不住，才只能把检测关掉。\\n\\n为什么记 preexisting：fuzz_JBIG2.cc 的全部历史只有两条提交，一条新增、一条修复，中间四年多没有任何改动，说明缺陷是 harness 写下来时自带的，与 xpdf 库的任何版本变更无关。\\n\\n为什么不是 explicit：通常的泄漏样本（如 WZ-03、WZ-04）是 LSan 直接报出来的，属显式信号；这一条恰恰相反——检测被关，只能靠人工审计发现。这正是 silent 与 explicit 的分界。\\n\\n口径说明：xpdf 上游只发布滚动 tarball（xpdf-latest.tar.gz），没有 git 仓库，因此 strict_git.M 置空，change 取引入 harness 的那次提交（1414080bf7），change_origin 标为 no_upstream_vcs，不冒充库侧变更。",
+  "en": "A textbook silent degradation: a per-iteration resource leak whose detector was switched off permanently.\\n\\nxref->fetch() overwrites currentObj on every loop iteration, but the only free() sits outside the loop, so just the last object is released. The fix moves that one line inside (+1/-1).\\n\\nSilent: the sibling fuzz_JBIG2.options contains detect_leaks=0, so libFuzzer never enables LSan for this target. The leak produces no report; coverage does not drop, the corpus keeps growing, the process exits 0 - none of the three alarm sources fires. Commit 87129f6972 is itself the evidence: the leak was reported, could not be fixed at the time, so the detector was disabled.\\n\\nPreexisting: fuzz_JBIG2.cc has exactly two commits in its whole history - the one that added it and the one that fixed it. The offending line is byte-identical at introduction and at H^1, so no xpdf version change is responsible.\\n\\nNot explicit: ordinary leak cases (WZ-03, WZ-04) are explicit because LSan reports them. Here the detector is off, so the defect surfaced only through manual audit - that is precisely the silent/explicit boundary.\\n\\nProvenance note: xpdf upstream ships a rolling tarball (xpdf-latest.tar.gz) with no git repository, so strict_git.M is null, change points at the commit that introduced the harness (1414080bf7), and change_origin is no_upstream_vcs rather than pretending a library change."
+ },
+ "verification": {
+  "strict_git": {
+   "M": null,
+   "M_parent": null,
+   "M_on_mainline": false,
+   "M_date": null,
+   "M_subject": "(xpdf 上游无 git 仓库；只发布滚动 tarball https://dl.xpdfreader.com/xpdf-latest.tar.gz)",
+   "upstream_artifact": "xpdf-latest.tar.gz",
+   "harness_exists_at": [
+    "H^1",
+    "H"
+   ],
+   "harness_introduced_at": "1414080bf70abc759e614331dd0c84ff5efa929a",
+   "H": "1062c74757965b439a6472523d33c1c3865e192f",
+   "H_parent": "57b1f970619f746f48baf46dcd749875132bf809",
+   "H_date": "2026-07-14",
+   "H_subject": "Fix memory leak in Xpdf's fuzz_JBIG2.cc (#15872)",
+   "H_symbols_in_diff": [
+    "currentObj.free",
+    "xref->fetch"
+   ]
+  },
+  "compile_matrix": {
+   "h(H^1) x lib(any)": {
+    "status": "not_run",
+    "mode": "静态判定：缺陷是 harness 自身的循环外释放，与库版本无关；xpdf 编译需 Qt5/FreeType，未在本机重建",
+    "errors": []
+   },
+   "h(H) x lib(any)": {
+    "status": "not_run",
+    "mode": "H 只改一行，语义为「每轮创建就每轮释放」；未在本机跑 LSan 对照",
+    "errors": []
+   }
+  },
+  "explicit_signal": null,
+  "silent_signal": "该 target 的 fuzz_JBIG2.options 设 detect_leaks=0，LSan 关闭，泄漏不产生任何报告；覆盖率、corpus、退出码均正常。从 2022-04-12 关掉检测到 2026-07-14 修复，四年多无告警。",
+  "verdict": "PASS",
+  "evidence_level": "B",
+  "checks": [
+   {
+    "check": "缺陷行在引入点与 H^1 逐字相同",
+    "pass": true,
+    "detail": "fuzz_JBIG2.cc 全历史仅 1414080bf7（新增）与 1062c74757（修复）两条提交"
+   },
+   {
+    "check": "泄漏被显式抑制（silent 的直接证据）",
+    "pass": true,
+    "detail": "fuzz_JBIG2.options = [libfuzzer] detect_leaks=0，由 87129f6972 新增，至今仍在"
+   },
+   {
+    "check": "抑制发生在修复之前",
+    "pass": true,
+    "detail": "87129f6972 为 2022-04-12，H 为 2026-07-14，相差四年三个月"
+   },
+   {
+    "check": "H 只改 harness 一个文件",
+    "pass": true,
+    "detail": "diff 为 projects/xpdf/fuzz_JBIG2.cc，+1/−1"
+   },
+   {
+    "check": "target 确实被构建",
+    "pass": true,
+    "detail": "projects/xpdf/build.sh 编译 fuzz_JBIG2.cc 并输出到 $OUT"
+   },
+   {
+    "check": "缺陷与库版本无关",
+    "pass": true,
+    "detail": "循环外 free 是 harness 控制流问题，不依赖任何 xpdf API 语义"
+   }
+  ],
+  "budget_note": "未在本机重建 xpdf（依赖 Qt5/FreeType/Png，容器体积大），也未跑 LSan 前后对照，因此等级保持 B。结论不依赖运行：silent 的判据是 options 文件里的 detect_leaks=0（静态、可复核），preexisting 的判据是文件历史只有两条提交（GitHub API 可复核）。若要升 A，在 OSS-Fuzz 容器中去掉 detect_leaks=0 跑一轮即可看到每轮泄漏。"
+ },
+ "urls": {
+  "H": "https://github.com/google/oss-fuzz/commit/1062c74757965b439a6472523d33c1c3865e192f",
+  "H_parent": "https://github.com/google/oss-fuzz/commit/57b1f970619f746f48baf46dcd749875132bf809",
+  "harness": "https://github.com/google/oss-fuzz/blob/57b1f970619f746f48baf46dcd749875132bf809/projects/xpdf/fuzz_JBIG2.cc",
+  "options": "https://github.com/google/oss-fuzz/blob/57b1f970619f746f48baf46dcd749875132bf809/projects/xpdf/fuzz_JBIG2.options",
+  "harness_introduced": "https://github.com/google/oss-fuzz/commit/1414080bf70abc759e614331dd0c84ff5efa929a",
+  "leak_detection_disabled": "https://github.com/google/oss-fuzz/commit/87129f6972ccc0291992d4857893849d70514f16"
+ }
+}

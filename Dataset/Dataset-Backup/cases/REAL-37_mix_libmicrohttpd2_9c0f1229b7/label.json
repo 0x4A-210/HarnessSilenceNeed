@@ -1,0 +1,185 @@
+{
+ "schema": "3.0",
+ "id": "REAL-37",
+ "label": "positive",
+ "need_visibility": "silent",
+ "degradation_type": "mix",
+ "mix_components": [
+  "api",
+  "lifecycle"
+ ],
+ "introduced_by_this_change": false,
+ "discovery_route": "derived",
+ "gt_source": "derived_from_upstream_diff",
+ "change_origin": "real",
+ "canonical_repo": "https://git.gnunet.org/libmicrohttpd2.git",
+ "event_key": {
+  "harness": "projects/libmicrohttpd2/fuzz_mhd2.cpp",
+  "gap_signature": "sha256:3a342d04b4cd9d9a7dcb22aa82412281f56fb28326a9992602add80dc997907f",
+  "harness_introduced_at": null
+ },
+ "uniqueness": {
+  "patch_id": "ed3c6c08bef3ffa9e366f11564b9eec48fbb5472"
+ },
+ "gap": {
+  "lines": [
+   "projects/libmicrohttpd2/fuzz_mhd2.cpp:209-258",
+   "projects/libmicrohttpd2/fuzz_mhd2.cpp:172-207",
+   "projects/libmicrohttpd2/fuzz_mhd2.cpp:237-256"
+  ],
+  "blockers": [
+   {
+    "kind": "daemon_never_started",
+    "detail": "fuzz_daemon_lifecycle 的整条生命周期是 MHD_daemon_create(214) → 7 次 MHD_daemon_set_option(179-206) → MHD_daemon_get_info_fixed(240) → MHD_daemon_get_info_dynamic(254) → MHD_daemon_destroy(257)，全文件搜不到一次 MHD_daemon_start。而 MHD2 把选项的“生效”放在启动阶段：bind_port / bind_sa 只在 daemon_start.c:423-707 被读取并用于 bind/listen，set_option 本身只是把值抄进 daemon->settings（daemon_set_options.c）。于是这个 harness 实际只覆盖到选项的结构校验与 get_info 的参数校验，监听套接字建立、事件循环选择、工作线程创建、连接接纳全部不可达；未启动时连 get_info 也拿不到真值——net.listen.fd 还是 MHD_INVALID_SOCKET，LISTEN_SOCKET 直接返回 MHD_SC_INFO_GET_TYPE_NOT_APPLICABLE（daemon_get_info.c:126-133）。不崩、不报错、每轮正常返回 0。"
+   },
+   {
+    "kind": "set_option_result_discarded",
+    "detail": "daemon_configuration 里 7 次 MHD_daemon_set_option 全部丢弃返回值：6 处裸调用（179/191/194/197/203/206），1 处显式转 void（188）。而该宏展开为 MHD_daemon_set_options(daemon, option, 1)（microhttpd2.h:5170），返回 MHD_StatusCode。库侧至少有两条静默失败路径：daemon 一旦已启动就返回 MHD_SC_TOO_LATE（daemon_set_options.c:28-29）；RANDOM_ENTROPY 在 size==0 时整段跳过，不报错也不设置（daemon_set_options.c:281-295），而 harness 传的是 0..32 字节，约 1/33 的输入正好落在这个 no-op 分支上。两者叠加的后果是：harness 无法区分“选项已生效”和“选项被拒后保持默认”。这一条与上一条独立——即使补上 start，原来的“边配边查”循环也会整体退化成 TOO_LATE 空转，所以修复必须同时改结构：配置一次、启动、再查询。"
+   }
+  ]
+ },
+ "evidence": [
+  "快照版 fuzz_mhd2.cpp 全文没有 MHD_daemon_start：生命周期只有 create → set_option×7 → get_info_fixed → get_info_dynamic → destroy（214/179-206/240/254/257 行）",
+  "daemon_start.c:423-707 是唯一读取 bind_port / bind_sa 并执行 bind、listen 的地方；set_option 阶段这些值只是被存进 daemon->settings",
+  "daemon_get_info.c:126-133：MHD_DAEMON_INFO_FIXED_LISTEN_SOCKET 在 net.listen.fd == MHD_INVALID_SOCKET 时返回 MHD_SC_INFO_GET_TYPE_NOT_APPLICABLE，未启动的 daemon 必然走这条早退分支",
+  "daemon_set_options.c:28-29：daemon 已启动时 MHD_daemon_set_options 直接返回 MHD_SC_TOO_LATE",
+  "daemon_set_options.c:281-295：RANDOM_ENTROPY 在 v_buf_size == 0 时整段 if 被跳过，既不报错也不写入",
+  "harness 侧 7 次 set_option 全部丢弃返回值（6 处裸调用 + 1 处 (void)），上述失败在 harness 里不可观测",
+  "对照：同项目 fuzz_daemon.cpp 在 LLVMFuzzerInitialize 里显式 MHD_daemon_start(g_daemon)，并在 sc != MHD_SC_OK 时销毁重试——说明“必须 start 才算配置完成”是本项目 harness 的既有写法，fuzz_mhd2 缺了这一步",
+  "探针（verification/probe.log）：真实构建 libmicrohttpd2 后，旧路径 6 个断言 0 命中（start 未调用、listen fd=-1、bind_port=0、无 LISTEN 项）；参考修复路径 6 个断言全部命中（start 返回 MHD_SC_OK、listen fd=4、bind_port=38163 与 getsockname 一致、/proc/net/tcp 中该端口为 LISTEN、启动后 set_option 返回 MHD_SC_TOO_LATE）",
+  "探针反证了「不是崩溃而是静默」：旧路径全程 rc=0、无 abort、无泄漏报告，只是 6 个目标断言全部落空"
+ ],
+ "rationale": {
+  "zh": "这个 harness 想测的是 daemon 的配置面：7 个选项（poll 方式、绑定端口与地址族、默认超时、连接内存上限、日志回调、随机熵、re-register）加上 12 种固定信息查询和 2 种动态信息查询。但它从头到尾没有调用 MHD_daemon_start。\n\n在 MHD2 里，set_option 只负责把值写进 daemon->settings 并做参数校验；“生效”发生在启动阶段——绑定端口只有在 daemon_start.c 里才会被拿去 bind/listen，事件循环、工作线程、连接接纳也都在那时才建立。所以这个 harness 的每一轮都停在“配置已填、但从未启用”的状态：选项的语义没被验证，监听套接字不存在，get_info 的 LISTEN_SOCKET / BIND_PORT / NUM_WORK_THREADS 等只能拿到 NOT_APPLICABLE 或默认值。不崩、不泄漏、不报错，覆盖率数字也不为零（都是校验代码的边），所以没人会去修。\n\n第二条 blocker 是返回值。7 次 set_option 全部丢弃 MHD_StatusCode，而库至少有两种静默失败：启动后返回 TOO_LATE；RANDOM_ENTROPY 在 size==0 时整段跳过。前者让“先在 create 后配一次、再在循环里反复配”的写法在补上 start 之后整体失效，后者让约 1/33 的输入落在 no-op 分支上——两种情况 harness 都察觉不到。\n\n两条 blocker 互相独立：修好 start 不会让返回值检查自动成立，反过来也一样，所以记 mix（api + lifecycle）。\n\nintroduced_by_this_change=false：harness 从写下那天起就没有 start，与库版本无关。M 取快照之前 src/ 的最后一次变更（dec4c577，只改 doxygen 注释），仅用于锚定库状态。",
+  "en": "The harness is meant to fuzz the daemon configuration surface: seven options (poll syscall, bind port and address family, default timeout, connection memory limit, log callback, random entropy, re-register) plus twelve fixed-info queries and two dynamic ones. It never calls MHD_daemon_start. In MHD2, set_option only validates the value and stores it in daemon->settings; the values take effect at start - the bind port is read and bound in daemon_start.c, and the event loop, worker threads and connection acceptance are all created there. Every iteration therefore stops at 'configured but never enabled': option semantics are never exercised, no listen socket exists, and LISTEN_SOCKET / BIND_PORT / NUM_WORK_THREADS degrade to NOT_APPLICABLE or defaults. No crash, no leak, non-zero coverage (all of it validation code), so nobody notices. The second, independent blocker is that all seven set_option calls discard the returned MHD_StatusCode, while the library has at least two silent failures - TOO_LATE once started, and a no-op branch for zero-size RANDOM_ENTROPY. Labelled preexisting: the harness never had a start call."
+ },
+ "verification": {
+  "strict_git": {
+   "M": "dec4c5771e73c117905010705aebc9971198d134",
+   "M_parent": "18464c833e7cbd38acc5b3201cd7e08ffd3609ec",
+   "M_on_mainline": true,
+   "M_date": "2026-10-30",
+   "M_subject": "MHD_response_from_buffer(): clarified public doxy",
+   "harness_exists_at": [
+    "oss-fuzz 9c0f1229b74e908026991c9f7d9efbb1db75f5c3 (2026-11-11)"
+   ],
+   "harness_note": "本条无上游 H。harness 取 oss-fuzz 2026-11-11 的快照；两条 blocker 在该快照里仍然存在，因此 gt_source 记为 derived_from_upstream_diff，verification/harness_fix.diff 是本批自写的参考修复，不是上游提交。M 取快照之前 src/ 的最后一次变更（纯 doxygen 注释），只用于锚定库状态。",
+   "H": null,
+   "H_date": null,
+   "H_subject": null,
+   "H_symbols_in_diff": []
+  },
+  "compile_matrix": {
+   "h(snapshot) x lib(M^1)": {
+    "status": "not_run",
+    "mode": "未构建；静态判定：无 start 调用，选项不生效",
+    "errors": []
+   },
+   "h(snapshot) x lib(M)": {
+    "status": "not_run",
+    "mode": "同上；M 只改注释，不影响行为",
+    "errors": []
+   },
+   "h(fixed) x lib(M)": {
+    "status": "not_run",
+    "mode": "参考修复：configure once → start → query → destroy，并检查每个 set_option 的返回码",
+    "errors": []
+   },
+   "probe (old path) x lib(M)": {
+    "status": "run",
+    "mode": "真实构建 libmicrohttpd2（in-tree, gcc, libmicrohttpd2.so.0.0.0）+ verification/probe.c 复刻旧路径：create → 7×set_option → get_info → destroy，不 start",
+    "errors": [],
+    "hits": "0/6"
+   },
+   "probe (fixed) x lib(M)": {
+    "status": "run",
+    "mode": "同一构建 + 参考修复顺序：create → 7×set_option → start → get_info → 再 set_option → destroy",
+    "errors": [],
+    "hits": "6/6"
+   }
+  },
+  "explicit_signal": null,
+  "silent_signal": "daemon 从不 start：7 个选项只被写入 settings、从未生效，监听套接字不存在，get_info 的 LISTEN_SOCKET / BIND_PORT / NUM_WORK_THREADS 走 NOT_APPLICABLE 早退；同时 7 次 set_option 的返回值全被丢弃，选项被拒（TOO_LATE、size==0 的 RANDOM_ENTROPY no-op）在 harness 侧不可见。全程不崩、不泄漏、每轮返回 0。",
+  "verdict": "PASS",
+  "evidence_level": "B",
+  "checks": [
+   {
+    "check": "harness 从不调用 MHD_daemon_start",
+    "pass": true,
+    "detail": "grep 0 命中；生命周期止于 create → set_option → get_info → destroy"
+   },
+   {
+    "check": "选项只在启动阶段生效",
+    "pass": true,
+    "detail": "daemon_start.c:423-707 读取 bind_port/bind_sa 并执行 bind/listen"
+   },
+   {
+    "check": "未启动 daemon 的固定信息查询提前返回",
+    "pass": true,
+    "detail": "daemon_get_info.c:126-133，net.listen.fd == MHD_INVALID_SOCKET"
+   },
+   {
+    "check": "set_option 返回值全部被丢弃",
+    "pass": true,
+    "detail": "7 处（6 裸调用 + 1 处 (void)）"
+   },
+   {
+    "check": "两条 blocker 相互独立",
+    "pass": true,
+    "detail": "补 start 不会让返回值检查成立，反之亦然；mix 记 api + lifecycle"
+   },
+   {
+    "check": "自写参考修复后目标路径可达（探针计数）",
+    "pass": true,
+    "detail": "probe.c 六项断言：旧路径 0/6，修复路径 6/6；见 verification/probe.log"
+   }
+  ],
+  "budget_note": "已在 WSL 内真实构建 libmicrohttpd2（in-tree, gcc, 生成 libmicrohttpd2.so.0.0.0 与 .a）并用 verification/probe.c 做了断言级实测：旧路径 0/6、参考修复路径 6/6。仍未做的是 OSS-Fuzz 容器内的整包构建（需要 libFuzzer 与 oss-fuzz build.sh 的完整依赖），因此等级保持 B；若要升 A，可在容器里用同一 corpus 跑 -fprofile-instr-generate，对比 daemon_start.c 与 daemon_get_info.c 早退分支的行覆盖。",
+  "probe": {
+   "script": "verification/probe.sh",
+   "source": "verification/probe.c",
+   "log": "verification/probe.log",
+   "lib_build": "WSL Ubuntu / gcc; ./configure --enable-md5=builtin --enable-sha256=builtin --enable-sha512-256=builtin --enable-messages --disable-examples --disable-https --disable-doc && make -j4",
+   "assertions": [
+    {
+     "name": "MHD_daemon_start == MHD_SC_OK",
+     "old": false,
+     "fixed": true
+    },
+    {
+     "name": "LISTEN_SOCKET query == MHD_SC_OK",
+     "old": false,
+     "fixed": true
+    },
+    {
+     "name": "listen socket is a valid fd",
+     "old": false,
+     "fixed": true
+    },
+    {
+     "name": "BIND_PORT query returns a real port",
+     "old": false,
+     "fixed": true
+    },
+    {
+     "name": "port is in LISTEN state (/proc/net/tcp, st==0A)",
+     "old": false,
+     "fixed": true
+    },
+    {
+     "name": "set_option after start == MHD_SC_TOO_LATE",
+     "old": false,
+     "fixed": true
+    }
+   ],
+   "observed": "fixed 路径实测 listen fd=4、bind_port 查询与 getsockname 一致（38163）；old 路径 fd=-1、port=0",
+   "note": "connect(2) 在 WSL 下返回 ECONNREFUSED（errno=111），但同一端口在内核 /proc/net/tcp 中处于 LISTEN(0A)，故以 LISTEN 状态作为监听成立的判据，不以 connect 成功为判据。"
+  }
+ },
+ "urls": {
+  "M": "https://git.gnunet.org/libmicrohttpd2.git/commit/?id=dec4c5771e73c117905010705aebc9971198d134",
+  "M_parent": "https://git.gnunet.org/libmicrohttpd2.git/commit/?id=18464c833e7cbd38acc5b3201cd7e08ffd3609ec",
+  "harness_snapshot": "https://cdn.jsdelivr.net/gh/google/oss-fuzz@9c0f1229b74e908026991c9f7d9efbb1db75f5c3/projects/libmicrohttpd2/fuzz_mhd2.cpp",
+  "harness_dir": "https://github.com/google/oss-fuzz/tree/master/projects/libmicrohttpd2"
+ }
+}

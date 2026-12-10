@@ -1,0 +1,144 @@
+{
+ "schema": "3.0",
+ "id": "REAL-34",
+ "label": "positive",
+ "need_visibility": "explicit",
+ "degradation_type": "mix",
+ "mix_components": [
+  "api",
+  "configuration"
+ ],
+ "introduced_by_this_change": false,
+ "discovery_route": "mined",
+ "gt_source": "oss_fuzz_fix",
+ "change_origin": "real",
+ "canonical_repo": "https://git.gnunet.org/libmicrohttpd2.git",
+ "event_key": {
+  "harness": "projects/libmicrohttpd2/fuzz_daemon_connection.cpp",
+  "gap_signature": "sha256:e5acc06a117425ee98fdebbf460453fa1ee647a731482bd30e31c44d40b5b2e3",
+  "harness_introduced_at": null
+ },
+ "uniqueness": {
+  "patch_id": "a4d58327e7680527c5b02dcaaa6f23ed8b805b59"
+ },
+ "gap": {
+  "lines": [
+   "projects/libmicrohttpd2/fuzz_daemon_connection.cpp:98-105",
+   "projects/libmicrohttpd2/build.sh:20-33"
+  ],
+  "blockers": [
+   {
+    "kind": "api_internal_symbol_declaration_removed",
+    "detail": "4c39a98（2025-12-09，\"mhd_send: refactoring to use narrower type in internal functions\"）从 src/mhd2/mhd_send.h 里整段删除了 mhd_connection_set_nodelay_state / mhd_connection_set_cork_state 的声明，把两个函数改成 mhd_send.c 内的 static 定义，并把首参从 `struct MHD_Connection *connection` 收窄成 `struct mhd_ConnSocket *restrict sk`。H^1 的 fuzz_daemon_connection.cpp 在 `extern \"C\" { #include \"mhd_send.h\" ... }` 之后直接 `mhd_connection_set_nodelay_state(&connection, is_nodelay)` / `mhd_connection_set_cork_state(&connection, is_cork)`（case 4 / default:case 5）；C++ 里这两个名字没有任何可见声明，fuzz_daemon_connection 编译期直接 `error: use of undeclared identifier`。H 的修法是删掉 case 4 与 case 5，只留 case 3 的 mhd_conn_tls_check。"
+   },
+   {
+    "kind": "configuration_cc_vs_cxx_and_hidden_visibility",
+    "detail": "build.sh 用 `$CC` 编 MHD 静态库、用 `$CXX` 链接 harness，且默认 configure 下 MHD_INTERNAL 展开成 hidden visibility，内部符号不会进入静态库的全局符号表。即使补上第一条的声明，harness 仍会因链接不到这些内部符号而失败。H 的做法是 `export CC=$CXX`（让库与 harness 用同一编译器、同一套 defines）+ 给两次 configure 都传 mhd_cv_cc_attr_visibility_default/internal/hidden=\"no\" 关掉符号隐藏。H 的提交说明把这一层单列为 \"use same C++ compiler for MHD as for the fuzzer to get defines right\"。"
+   }
+  ]
+ },
+ "evidence": [
+  "M=f994a28（2025-12-29，\"Implemented externally added connections\"）重写 src/mhd2/daemon_add_conn.c（458 行改动）、daemon_start.c（+286）与 mhd_daemon.h（+99），是 H 之前 daemon/connection 子系统最后一次库侧变更；patch 内不含 oss-fuzz harness",
+  "H^1 的 fuzz_daemon_connection.cpp（input/harness/oss-fuzz/）第 98-105 行：case 4 调 mhd_connection_set_nodelay_state(&connection, is_nodelay)，default:case 5 调 mhd_connection_set_cork_state(&connection, is_cork)，两处都在 `extern \"C\" { #include \"mhd_send.h\" }` 之后",
+  "4c39a98（2025-12-09）的 mhd_send.h diff 正是 `-MHD_INTERNAL bool mhd_connection_set_nodelay_state (struct MHD_Connection *connection, bool nodelay_state) MHD_FN_PAR_NONNULL_ALL_;` 及其注释整段删除；M 与 M^1 的 mhd_send.h 都不再含这两个名字（git grep 0 命中）",
+  "M^1 的 src/mhd2/mhd_send.c:227 / :287 只剩 static 定义，首参已是 `struct mhd_ConnSocket *restrict sk`",
+  "H=bdaf4b657f（#14659，2025-12-30）的说明六条并列：换上游 git 地址、补维护者邮箱、更新 configure 开关与依赖、export 内部符号 'to make them available for fuzzing'、'use same C++ compiler for MHD as for the fuzzer to get defines right'、'modify the fuzzer code to match API changes'、扩充 sanitizer 列表",
+  "H 对 harness 的实际改动：删掉 case 4 / case 5（-10 行），并把 `extern \"C\" { ... }` 包裹去掉；build.sh 加 `export CC=$CXX`、两次 configure 都加 mhd_cv_cc_attr_visibility_*=\"no\" 与 --without-openssl / --disable-examples",
+  "探针（verification/probe.log）：同一段 probe.cc 对 M^1 的 mhd_send.h rc=1（`use of undeclared identifier 'mhd_connection_set_nodelay_state'` 与 `'mhd_connection_set_cork_state'`），对 4c39a98^ 的 mhd_send.h rc=0"
+ ],
+ "rationale": {
+  "zh": "两条独立阻塞，分属 api 与 configuration，且由同一个 H 一并清掉。\n\n(1) api：MHD 在 2025-12-09 的 4c39a98 里做了一次内部重构，把 mhd_send.h 中 mhd_connection_set_nodelay_state / mhd_connection_set_cork_state 的声明整段删掉，函数改为 mhd_send.c 内的 static，首参也从 `struct MHD_Connection *` 收窄成 `struct mhd_ConnSocket *`。oss-fuzz 的 fuzz_daemon_connection.cpp 恰好直接调这两个内部函数（case 4 / case 5），且是通过 `extern \"C\" { #include \"mhd_send.h\" }` 拿声明的——重构之后头文件里已经没有这两个名字，C++ 编译直接报 use of undeclared identifier。H 的处理是删掉这两个 case，只保留 case 3 的 mhd_conn_tls_check。\n\n(2) configuration：harness 靠链接 MHD 静态库里的内部符号工作。原 build.sh 用 $CC 编库、$CXX 链接 harness，而 MHD_INTERNAL 默认展开成 hidden visibility，这些符号不进静态库的全局符号表；即便补回声明，链接仍会失败。H 因此 `export CC=$CXX` 并给两次 configure 都传 mhd_cv_cc_attr_visibility_*=\"no\"，专门把符号隐藏关掉。H 的提交说明把「同一编译器」和「导出内部符号」分别列为独立条目，与这段判定一致。\n\n归属：introduced_by_this_change=false —— 声明是被早于 M 的 4c39a98 撤走的，M（f994a28）只是 H 之前 daemon/connection 子系统最后一次库侧变更，缺陷在 M^1 上同样成立。这也是本条记 preexisting 的原因。\n\n为什么是 mix 而不是 api：只修 api（补声明/删调用）仍然链接不过，必须同时改构建配置；两条都在 H 的同一个提交里，符合本数据集 mix_components = 「同一个 H 必须修哪几类」的口径。",
+  "en": "Two independent blockers of different kinds, both cleared by one H. (1) api: MHD commit 4c39a98 (2025-12-09) deleted the declarations of mhd_connection_set_nodelay_state / mhd_connection_set_cork_state from mhd_send.h, turning them into static functions in mhd_send.c with a narrowed first parameter (struct mhd_ConnSocket* instead of struct MHD_Connection*). The oss-fuzz harness calls both directly (case 4 / case 5) through `extern \"C\" { #include \"mhd_send.h\" }`, so C++ compilation fails with 'use of undeclared identifier'. H deletes those two cases. (2) configuration: the harness links against internal symbols of the MHD static library; build.sh compiled the library with $CC and the harness with $CXX, and MHD_INTERNAL defaults to hidden visibility, so those symbols never reach the archive's global symbol table. H sets `export CC=$CXX` and passes mhd_cv_cc_attr_visibility_*=\"no\" to both configure runs, which its commit message lists as separate items ('use same C++ compiler ... to get defines right', 'export some of the internal symbols'). introduced_by_this_change is false because the declaration disappeared in 4c39a98, well before M."
+ },
+ "verification": {
+  "strict_git": {
+   "M": "f994a286234c0bd8a0670cd1ae32ce0cff4e54fd",
+   "M_parent": "a0d33195c944047f5d28a7878325d5f7973f3d19",
+   "M_on_mainline": true,
+   "M_date": "2025-12-29",
+   "M_subject": "Implemented externally added connections",
+   "harness_exists_at": [
+    "H^1",
+    "H"
+   ],
+   "harness_note": "harness 在 oss-fuzz 仓库；M 在 libmicrohttpd2 仓库（git.gnunet.org），不含该文件。H^1 版由 H 补丁反向应用到 H 版文件得到（git apply -R）。H 的父提交因 GitHub API 502 未取到，故 strict_git 不列 H_parent；H 日期取自补丁头 Date: Tue, 30 Dec 2025 12:19:42 +0100。",
+   "H": "bdaf4b657fff168322015bb4aa2c29976d5744e7",
+   "H_date": "2025-12-30",
+   "H_subject": "[PATCH] Fix various issues with libmicorhttpd2: (#14659)",
+   "H_symbols_in_diff": [
+    "mhd_connection_set_nodelay_state",
+    "mhd_connection_set_cork_state",
+    "export CC=$CXX",
+    "mhd_cv_cc_attr_visibility_default",
+    "mhd_cv_cc_attr_visibility_internal",
+    "mhd_cv_cc_attr_visibility_hidden"
+   ]
+  },
+  "compile_matrix": {
+   "h(M^1) x lib(M^1)": {
+    "status": "compile_error",
+    "mode": "fuzz_daemon_connection.cpp 的 case 4/5 调用了已无声明的内部函数",
+    "errors": [
+     "mhd2probe/probe.cc:10:3: error: use of undeclared identifier 'mhd_connection_set_nodelay_state'",
+     "mhd2probe/probe.cc:14:3: error: use of undeclared identifier 'mhd_connection_set_cork_state'"
+    ]
+   },
+   "h(M^1) x lib(M)": {
+    "status": "compile_error",
+    "mode": "同上，M 未恢复这两个声明",
+    "errors": [
+     "mhd2probe/probe.cc:10:3: error: use of undeclared identifier 'mhd_connection_set_nodelay_state'",
+     "mhd2probe/probe.cc:14:3: error: use of undeclared identifier 'mhd_connection_set_cork_state'"
+    ]
+   },
+   "h(H) x lib(M)": {
+    "status": "ok",
+    "mode": "H 删掉两个 case，并在 build.sh 里统一 CC/CXX、关闭符号隐藏",
+    "errors": []
+   }
+  },
+  "explicit_signal": "C++ 编译期硬失败（use of undeclared identifier）；即使补声明，链接期仍会因 hidden visibility 的 MHD_INTERNAL 符号失败。见 verification/probe.log 的 [A]/[B] 对照。",
+  "silent_signal": null,
+  "verdict": "PASS",
+  "evidence_level": "B",
+  "checks": [
+   {
+    "check": "两个符号在 M^1/M 的 mhd_send.h 中确实不存在",
+    "pass": true,
+    "detail": "git grep 'mhd_connection_set_nodelay_state' f994a28^ -- src 只命中 mhd_send.c（static 定义）"
+   },
+   {
+    "check": "声明是被 4c39a98 撤走的",
+    "pass": true,
+    "detail": "该提交的 mhd_send.h hunk 删除的是完整的 MHD_INTERNAL 声明 + 注释"
+   },
+   {
+    "check": "H^1 harness 直接调用两者",
+    "pass": true,
+    "detail": "input/harness/oss-fuzz/fuzz_daemon_connection.cpp:98-105"
+   },
+   {
+    "check": "H 同时改了 api 与构建配置",
+    "pass": true,
+    "detail": "删 case 4/5（api）+ export CC=$CXX / visibility 变量（configuration）"
+   },
+   {
+    "check": "两条阻塞本地可复现",
+    "pass": true,
+    "detail": "probe: M^1 rc=1，4c39a98^ rc=0"
+   },
+   {
+    "check": "patch_id 与既有样本不冲突",
+    "pass": true,
+    "detail": "a4d58327… 未出现在其余样本中"
+   }
+  ],
+  "budget_note": "未在 OSS-Fuzz 容器内整包构建 libmicrohttpd2（需 gnutls/libgcrypt 与两次 configure+make）。第二条阻塞（visibility / CC≠CXX）按 H 的提交说明与 build.sh diff 判定，未做链接期实测；第一条有本地真实编译对照。"
+ },
+ "urls": {
+  "M": "https://git.gnunet.org/libmicrohttpd2.git/commit/?id=f994a286234c0bd8a0670cd1ae32ce0cff4e54fd",
+  "M_parent": "https://git.gnunet.org/libmicrohttpd2.git/commit/?id=a0d33195c944047f5d28a7878325d5f7973f3d19",
+  "M_decl_removed": "https://git.gnunet.org/libmicrohttpd2.git/commit/?id=4c39a988c3671e1a408958fa9ee07aa7b5c041db",
+  "H": "https://github.com/google/oss-fuzz/commit/bdaf4b657fff168322015bb4aa2c29976d5744e7"
+ }
+}

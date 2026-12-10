@@ -1,0 +1,89 @@
+diff --git a/projects/libmicrohttpd2/fuzz_mhd2.cpp b/projects/libmicrohttpd2/fuzz_mhd2.cpp
+index ff1f3d9..e64afe7 100644
+--- a/projects/libmicrohttpd2/fuzz_mhd2.cpp
++++ b/projects/libmicrohttpd2/fuzz_mhd2.cpp
+@@ -169,14 +169,14 @@ void fuzz_response_config(FuzzedDataProvider& fdp, struct MHD_Response* r) {
+   }
+ }
+ 
+-void daemon_configuration(FuzzedDataProvider& fdp, MHD_Daemon* d) {
++static bool daemon_configuration(FuzzedDataProvider& fdp, MHD_Daemon* d) {
+   using PollEnum = decltype(MHD_SPS_AUTO);
+   static constexpr PollEnum kPollChoices[] = {
+       MHD_SPS_AUTO, MHD_SPS_SELECT, MHD_SPS_POLL, MHD_SPS_EPOLL,
+   };
+   PollEnum ps = fdp.PickValueInArray(kPollChoices);
+   auto opt1 = MHD_D_OPTION_POLL_SYSCALL(ps);
+-  MHD_daemon_set_option(d, &opt1);
++  if (MHD_SC_OK != MHD_daemon_set_option(d, &opt1)) return false;
+ 
+   using AddrEnum = decltype(MHD_AF_NONE);
+   static constexpr AddrEnum kAddrChoices[] = {
+@@ -185,25 +185,26 @@ void daemon_configuration(FuzzedDataProvider& fdp, MHD_Daemon* d) {
+   uint_least16_t port = fdp.ConsumeIntegralInRange<uint_least16_t>(0, 65535);
+   AddrEnum af = fdp.PickValueInArray(kAddrChoices);
+   auto opt2 = MHD_D_OPTION_BIND_PORT(af, port);
+-  (void) MHD_daemon_set_option(d, &opt2);
++  if (MHD_SC_OK != MHD_daemon_set_option(d, &opt2)) return false;
+ 
+   auto opt3 = MHD_D_OPTION_DEFAULT_TIMEOUT_MILSEC(fdp.ConsumeIntegralInRange<unsigned>(0, 10000));
+-  MHD_daemon_set_option(d, &opt3);
++  if (MHD_SC_OK != MHD_daemon_set_option(d, &opt3)) return false;
+ 
+   auto opt4 = MHD_D_OPTION_CONN_MEMORY_LIMIT(fdp.ConsumeIntegralInRange<size_t>(0, 1<<16));
+-  MHD_daemon_set_option(d, &opt4);
++  if (MHD_SC_OK != MHD_daemon_set_option(d, &opt4)) return false;
+ 
+   auto opt5 = MHD_D_OPTION_LOG_CALLBACK(&dummy_log, nullptr);
+-  MHD_daemon_set_option(d, &opt5);
++  if (MHD_SC_OK != MHD_daemon_set_option(d, &opt5)) return false;
+ 
+   std::vector<uint8_t> ent = fdp.ConsumeBytes<uint8_t>(fdp.ConsumeIntegralInRange<size_t>(0, 32));
+   auto opt6 = MHD_D_OPTION_RANDOM_ENTROPY(ent.size(),
+       const_cast<void*>(static_cast<const void*>(ent.data()))
+   );
+-  MHD_daemon_set_option(d, &opt6);
++  if (MHD_SC_OK != MHD_daemon_set_option(d, &opt6)) return false;
+ 
+   auto opt7 = MHD_D_OPTION_REREGISTER_ALL(ToMhdBool(fdp.ConsumeBool()));
+-  MHD_daemon_set_option(d, &opt7);
++  if (MHD_SC_OK != MHD_daemon_set_option(d, &opt7)) return false;
++  return true;
+ }
+ 
+ void fuzz_daemon_lifecycle(FuzzedDataProvider& fdp) {
+@@ -216,6 +217,18 @@ void fuzz_daemon_lifecycle(FuzzedDataProvider& fdp) {
+     return;
+   }
+ 
++  // Options are applied only when the daemon is started (daemon_start.c binds
++  // and listens), and MHD_daemon_set_option() returns MHD_SC_TOO_LATE after
++  // that. Configure once, then start, then query.
++  if (!daemon_configuration(fdp, d)) {
++    MHD_daemon_destroy(d);
++    return;
++  }
++  if (MHD_SC_OK != MHD_daemon_start(d)) {
++    MHD_daemon_destroy(d);
++    return;
++  }
++
+   // Fuzz with random fixed queries
+   union MHD_DaemonInfoFixedData dfix{};
+   const int n = fdp.ConsumeIntegralInRange<int>(1, 6);
+@@ -235,7 +248,6 @@ void fuzz_daemon_lifecycle(FuzzedDataProvider& fdp) {
+       MHD_DAEMON_INFO_FIXED_FD_NUMBER_LIMIT,
+   };
+   for (int i = 0; i < n; ++i) {
+-    daemon_configuration(fdp, d);
+     FixedEnum which = fdp.PickValueInArray(kFixedChoices);
+     MHD_daemon_get_info_fixed(d, which, &dfix);
+   }
+@@ -249,7 +261,6 @@ void fuzz_daemon_lifecycle(FuzzedDataProvider& fdp) {
+       MHD_DAEMON_INFO_DYNAMIC_HAS_CONNECTIONS,
+   };
+   for (int i = 0; i < m; ++i) {
+-    daemon_configuration(fdp, d);
+     DynEnum which = fdp.PickValueInArray(kDynChoices);
+     MHD_daemon_get_info_dynamic(d, which, &ddyn);
+   }

@@ -1,0 +1,112 @@
+{
+ "schema": "3.0",
+ "id": "REAL-48",
+ "label": "positive",
+ "need_visibility": "silent",
+ "degradation_type": "state",
+ "mix_components": null,
+ "introduced_by_this_change": false,
+ "discovery_route": "mined",
+ "gt_source": "oss_fuzz_fix",
+ "change_origin": "real",
+ "canonical_repo": "https://github.com/ruby/ruby",
+ "event_key": {
+  "harness": "projects/ruby/fuzz_ruby_gems.c",
+  "gap_signature": "sha256:b106dda3396200b3a914b40b1474568d15d80d30732c05635ad51ba5f6f5e5f2",
+  "harness_introduced_at": null
+ },
+ "uniqueness": {
+  "patch_id": "031a28e745cc3a7d76987f5ac0ca8285890dea0a"
+ },
+ "gap": {
+  "lines": [
+   "projects/ruby/fuzz_ruby_gems.c:404-407"
+  ],
+  "blockers": [
+   {
+    "kind": "state_once_init_consumes_bytestream_without_rewind",
+    "detail": "fuzz_ruby_gems.c:388-407 使用 `static bool ruby_initialized` 保护一次性初始化块，并在该块内调用 `BytesStream_get_uint32_t(&bs, &x)` 读取 4 字节传入 `workaround_UBSAN_CALLS_THRESHOLD_FOR_UBSAN_BUILD(x)`，却未重绕 `bs`。结果仅在第 1 轮调用时 `bs.pos_` 前移 4 字节（第 1 轮把输入 `[4..7]` 当作函数选择索引、短于 8 字节的输入直接返回 0），第 2 轮起从 `[0..3]` 读取，导致同一输入在不同迭代次序下触发完全不同的解析路径且不报错（silent state bug）。"
+   }
+  ]
+ },
+ "evidence": [
+  "fuzz_ruby_gems.c:388-407（H^1）在 `if (!ruby_initialized)` 块中调用 `BytesStream_get_uint32_t(&bs, &x);` 消耗了输入前 4 字节，紧接着在第 411 行又用同一个 `bs` 读取目标函数索引 `i`。",
+  "H=182e63729a（2022-12-09，\"Fix bug that affects reproducibility (#9176)\"）只在第 407 行补回 `ByteStream_init(&bs, data, size);` 重置读指针。",
+  "M=6fd5d2dc00（2022-12-08）为 H 前一日的 Ruby 主线提交，不触碰 `fuzz_ruby_gems.c`；缺陷自 2022-06-15 harness 首次引入（bdfa1ef3d2）起即存在（preexisting）。",
+  "C 探针实测（verification/probe.c / verification/probe.log）：对同一 12 字节用例连续调用两轮，`H^1` 给出 `o1=2 (remaining=4)` vs `o2=1 (remaining=8)` 且 6 字节输入首轮静默 `SILENT_EARLY_RETURN`（exit=0、0 target）；`H` 修复后 `f1=1 == f2=1`、`tc6` 两轮均为 `7`。"
+ ],
+ "rationale": {
+  "zh": "fuzz_ruby_gems.c 的静态一次性初始化标记 `ruby_initialized` 改变的不仅是解释器初始化本身，还连带修改了局部变量 `bs`（`ByteStream`）的读取偏移：第 1 次执行会悄悄吃掉输入前 4 个字节且不重绕流指针，而第 2 次及之后跳过初始化块从偏移 0 读取。程序完全不编译报错、不崩溃也不泄漏（`silent`），但在同一输入上表现出前后不一致的语义分发，属于典型的跨轮/初始化态污染导致的 `state` 退化；该 bug 在 M 之前就存在于 harness 中（`preexisting`）。",
+  "en": "In fuzz_ruby_gems.c, the one-time static initialization block consumes 4 bytes from ByteStream bs without rewinding it. Thus iteration 1 parses from offset +4 (silently dropping <8-byte inputs) while subsequent iterations parse from offset 0. It never crashes or leaks (silent), breaks determinism via hidden static initialization side-effect on stream state (state), and predates M (preexisting)."
+ },
+ "verification": {
+  "strict_git": {
+   "M": "6fd5d2dc003bda5ce0685abd2b975d7ac7079d46",
+   "M_parent": "b2764752b2bccb8e4574891d380d0f0a3d67add0",
+   "M_on_mainline": true,
+   "M_date": "2022-12-08",
+   "M_subject": "Introduce `IO.new(..., path:)` and promote `File#path` to `IO#path`. (#6867)",
+   "harness_exists_at": [
+    "M^1",
+    "M",
+    "H^1",
+    "H"
+   ],
+   "H": "182e63729a2b02e53065ba0e158478dadd3e899e",
+   "H_parent": "ebe05f04ce9a23405a4579c5874f977dabd34790",
+   "H_date": "2022-12-09",
+   "H_subject": "Fix bug that affects reproducibility (#9176)",
+   "H_symbols_in_diff": [
+    "ByteStream_init"
+   ]
+  },
+  "compile_matrix": {
+   "h(M^1) x lib(M^1)": {
+    "status": "ok",
+    "mode": "可编译运行，但首轮与次轮读流偏移不同（tc12: fcn=2 vs 1；tc6: 首轮静默早退）",
+    "errors": []
+   },
+   "h(M^1) x lib(M)": {
+    "status": "ok",
+    "mode": "缺陷行为不变，静默吞掉 4 字节造成不可复现",
+    "errors": []
+   },
+   "h(H) x lib(M)": {
+    "status": "ok",
+    "mode": "补 ByteStream_init(&bs, data, size) 后两轮严格一致 (fcn=1 / fcn=7)",
+    "errors": []
+   }
+  },
+  "explicit_signal": null,
+  "silent_signal": "静态标志 `ruby_initialized` 使首轮调用多消耗 4 字节却不报错不崩溃（`tc12`: o1=2 vs o2=1；`tc6`: 首轮 0 覆盖早退）。",
+  "verdict": "PASS",
+  "evidence_level": "B",
+  "probe": {
+   "source": "verification/probe.c",
+   "log": "verification/probe.log"
+  },
+  "checks": [
+   {
+    "check": "缺陷在 harness 侧",
+    "pass": true,
+    "detail": "ByteStream_get_uint32_t 在 if(!ruby_initialized) 内消耗 bs 后未重置 bs.pos_=0"
+   },
+   {
+    "check": "silent 实证",
+    "pass": true,
+    "detail": "探针两轮均返回 0，无任何错误信号，但调度路径与有效载荷完全漂移"
+   },
+   {
+    "check": "H 只改 harness",
+    "pass": true,
+    "detail": "projects/ruby/fuzz_ruby_gems.c 单文件 +3 行恢复确定性"
+   }
+  ],
+  "budget_note": "使用从 fuzz_ruby_gems.c 提取的 ByteStream + ruby_initialized 状态机 C 探针做双轮与短输入实测，未整包编译 CRuby。"
+ },
+ "urls": {
+  "M": "https://github.com/ruby/ruby/commit/6fd5d2dc003bda5ce0685abd2b975d7ac7079d46",
+  "M_parent": "b2764752b2bccb8e4574891d380d0f0a3d67add0",
+  "H": "https://github.com/google/oss-fuzz/commit/182e63729a2b02e53065ba0e158478dadd3e899e"
+ }
+}

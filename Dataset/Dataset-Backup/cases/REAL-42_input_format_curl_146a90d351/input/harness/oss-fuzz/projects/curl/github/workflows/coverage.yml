@@ -1,0 +1,79 @@
+name: Coverage
+
+'on':
+  workflow_dispatch: {}
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions: {}
+
+env:
+  DO_NOT_TRACK: '1'
+
+jobs:
+  Coverage:
+    name: 'Coverage'
+    runs-on: ubuntu-26.04
+    steps:
+      # Corpus ZIP downloads and compiler temporary files belong on disk.
+      - name: Use disk-backed temporary files
+        run: echo "TMPDIR=$RUNNER_TEMP" >> "$GITHUB_ENV"
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install dependencies
+        uses: $/.github/actions/apt-install
+        with:
+          packages: cmake clang llvm ninja-build unzip
+
+      # Cache the public OSS-Fuzz corpora by ISO week so we're not pulling
+      # several hundred MB on every run but we still refresh weekly.
+      - name: Compute corpus cache key
+        id: corpus-key
+        run: echo "week=$(date -u +%G-W%V)" >> "$GITHUB_OUTPUT"
+
+      - name: Restore public corpus cache
+        id: corpus-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ossfuzz_corpus
+          key: ossfuzz-corpus-${{ steps.corpus-key.outputs.week }}
+
+      - name: Download public OSS-Fuzz corpora
+        if: steps.corpus-cache.outputs.cache-hit != 'true'
+        run: ./scripts/download_public_corpus.sh
+
+      - name: Build instrumented fuzzers and replay corpora
+        run: ./codecoverage.sh
+
+      - name: Publish summary
+        if: always()
+        run: |
+          if [[ -f build-coverage/coverage/report.md ]]; then
+            cat build-coverage/coverage/report.md >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo 'build-coverage/coverage/report.md not produced' >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Upload coverage artifacts
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: coverage-report
+          path: |
+            build-coverage/coverage/html
+            build-coverage/coverage/summary.txt
+            build-coverage/coverage/harness-html
+            build-coverage/coverage/harness-summary.txt
+            build-coverage/coverage/curl-coverage.json
+            build-coverage/coverage/harness-coverage.json
+            build-coverage/coverage/report.md
+            build-coverage/coverage/gaps.json
+            build-coverage/coverage/replay-status.json
+            build-coverage/coverage/replay-logs
+            build-coverage/coverage/replay-counters
+          if-no-files-found: warn

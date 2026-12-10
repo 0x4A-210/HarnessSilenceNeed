@@ -1,0 +1,132 @@
+{
+ "schema": "3.0",
+ "id": "REAL-36",
+ "label": "positive",
+ "need_visibility": "silent",
+ "degradation_type": "configuration",
+ "mix_components": null,
+ "introduced_by_this_change": false,
+ "discovery_route": "mined",
+ "gt_source": "oss_fuzz_fix",
+ "change_origin": "real",
+ "canonical_repo": "https://gitlab.freedesktop.org/cairo/cairo",
+ "event_key": {
+  "harness": "projects/cairo/build.sh",
+  "gap_signature": "sha256:166cd370f692c247d0e4052ed8917079f99f6c9958486e63f0462a81da026cad",
+  "harness_introduced_at": null
+ },
+ "uniqueness": {
+  "patch_id": "0c654a4c680907e85e747182fd9b4562a5f5a367"
+ },
+ "gap": {
+  "lines": [
+   "projects/cairo/build.sh:16-22",
+   "projects/cairo/Dockerfile:15-18",
+   "projects/cairo/project.yaml:11-16"
+  ],
+  "blockers": [
+   {
+    "kind": "configuration_introspector_build_broken_by_fuse_ld_gold",
+    "detail": "H^1 的 build.sh 直接用 `$CFLAGS`/`$CXXFLAGS` 调 meson setup，没有任何针对 introspector 的处理。OSS-Fuzz 给 introspector 构建注入的 CFLAGS 里带 `-fuse-ld=gold`，而 meson 不接受这个 flag 走 CFLAGS（mesonbuild/meson#6377）。结果是：libfuzzer / afl / honggfuzz 三种引擎的构建都正常，唯独 introspector 那条流水线在 meson setup 阶段就失败。失败只发生在分析侧，没有任何告警到维护者——H 的提交说明原文：`Fuzz introspector builds of cairo were broken since Feb. 2025`，到 2026-09 修复时已坏了 13 个月。"
+   },
+   {
+    "kind": "configuration_dependency_code_dilutes_coverage",
+    "detail": "H^1 的 build.sh 把 glib 和 freetype2 当成源码内联编译进 $WORK/prefix（`pushd $SRC/glib/ && meson setup ... && ninja install`），这些依赖的代码与 cairo 的目标代码编在同一批静态库里，会被 Fuzz Introspector 一并算进覆盖率与可达性分析。H 的提交说明把这一层单列为第二项改动：\"moved all external dependencies to build in the Dockerfile ... to focus reports on the actual target code, instead of diluting coverage data with dependency code\"。"
+   }
+  ]
+ },
+ "evidence": [
+  "H=7ef4b3f354（#16082，2026-09-07）的提交说明：\"Fuzz introspector builds of cairo were broken since Feb. 2025, presumably due to an incompatibility with the meson build system. Fix this by removing `-fuse-ld=gold` from CFLAGS (as discussed in #7583).\"",
+  "H^1 的 build.sh 第 16-22 行：直接 `export PKG_CONFIG=...` 后调 meson setup，全文 grep 'introspector' 命中 0 次",
+  "H 版 build.sh 新增 `if [[ \"$SANITIZER\" == introspector ]]; then MESON_CFLAGS=\"${CFLAGS//-fuse-ld=gold/ }\"; MESON_CXXFLAGS=...; MESON_OPTIONS=\"-Db_lto=true\"`，全文出现 5 次 introspector",
+  "H 的第二项改动：Dockerfile 里 `RUN mkdir /deps && cd cairo && meson subprojects foreach ... --prefix=/deps` 预装依赖，并 `rm -rf cairo/subprojects/*`",
+  "H 的第三项：build.sh 加 `export FUZZ_INTROSPECTOR_CONFIG=$SRC/fuzz_introspector_exclusion.config` + `FILES_TO_AVOID / subprojects`",
+  "H 的提交说明第二段：\"moved all external dependencies to build in the Dockerfile ... to focus reports on the actual target code, instead of diluting coverage data with dependency code\"",
+  "H^1 的 build.sh 里 glib 与 freetype2 都是源码内联编译（`pushd $SRC/glib && meson setup ... && ninja install`、`pushd $SRC/freetype2 && ./configure ... && make install`）"
+ ],
+ "rationale": {
+  "zh": "这条退化不发生在 fuzz 本身，而发生在「看 fuzz 的那只眼睛」上。\n\n(1) 构建侧：OSS-Fuzz 的 introspector 流水线给 CFLAGS 注入 `-fuse-ld=gold`，cairo 用 meson 构建，而 meson 走 CFLAGS 时会拒这个 flag（mesonbuild/meson#6377）。结果 introspector 的构建在 meson setup 阶段就失败——但 libfuzzer / afl / honggfuzz 三种引擎的构建完全正常，所以 CI 是绿的、fuzz 还在跑、告警一条也没有。H 的提交说明写得很直白：broken since Feb 2025，到 2026-09 修复时坏了 13 个月。\n\n(2) 分析侧：即便构建成功，H^1 的 build.sh 把 glib、freetype2 这些依赖当源码内联编译进同一批静态库，introspector 会把它们的代码算进覆盖率与可达性，报告里的数字被依赖代码稀释——看起来一切正常，实际反映的不是 cairo 自己。H 专门加 `FILES_TO_AVOID / subprojects` 并把依赖预装到 /deps 来隔离。\n\n两条都是 configuration，都是「不崩、不报错、没人发现」。之所以记 silent 而不是 explicit：构建失败确实有日志，但日志只存在于 introspector 那条流水线，而没有任何机制把它推给维护者——13 个月无人发现，就是静默的实证。\n\nintroduced_by_this_change=false：`-fuse-ld=gold` 是 OSS-Fuzz 全局注入的，meson 的拒绝行为也早已存在，与 cairo 库版本无关。M 取 H 之前 src/cairo-type1-subset.c 的库侧源码变更（b1bf7166，2026-06-25），仅用于锚定库状态。",
+  "en": "The degradation is not in the fuzzing itself but in the eye that watches it. (1) Build side: OSS-Fuzz's introspector pipeline injects -fuse-ld=gold into CFLAGS, and cairo builds with meson, which rejects that flag when passed through CFLAGS (mesonbuild/meson#6377). The introspector build dies at meson setup while libfuzzer/afl/honggfuzz builds stay green, so CI passes, fuzzing continues, and no alert ever fires - H's message states it plainly: broken since Feb 2025, i.e. 13 months. (2) Analysis side: even when it built, H^1's build.sh compiled glib and freetype2 inline into the same static libraries, so introspector counted dependency code in coverage and reachability; the report looked fine while measuring something other than cairo. Both are configuration-class failures that produce no error anyone sees. introduced_by_this_change is false: -fuse-ld=gold is injected globally by OSS-Fuzz and meson's rejection long predates cairo's current code."
+ },
+ "verification": {
+  "strict_git": {
+   "M": "b1bf71663dda5f3c90f2f017b665ed157b721e25",
+   "M_parent": "8e3ac5e404f45b92ea186ad7a776b5e5160f38ac",
+   "M_on_mainline": true,
+   "M_date": "2026-06-25",
+   "M_subject": "Check for end of charstring when decoding an integer",
+   "M_path": "src/cairo-type1-subset.c",
+   "harness_exists_at": [
+    "H^1",
+    "H"
+   ],
+   "harness_note": "harness 是 oss-fuzz 侧的构建脚本；M 在 cairo 仓库（GitLab）。H^1 三个文件（build.sh / Dockerfile / project.yaml）由 H 补丁反向应用得到。H 的父提交未取到（GitHub API 502），H 日期取自补丁头 Date: Mon, 7 Sep 2026 15:42:02 +0200。",
+   "H": "7ef4b3f3546ddc107eb417c17abded775a1b0106",
+   "H_date": "2026-09-07",
+   "H_subject": "[PATCH] cairo: fix fuzz-introspector integration (#16082)",
+   "H_symbols_in_diff": [
+    "-fuse-ld=gold",
+    "SANITIZER",
+    "introspector",
+    "FUZZ_INTROSPECTOR_CONFIG",
+    "FILES_TO_AVOID",
+    "/deps",
+    "subprojects"
+   ]
+  },
+  "compile_matrix": {
+   "h(H^1) x lib(M^1)": {
+    "status": "ok",
+    "mode": "libfuzzer/afl/honggfuzz 构建正常；introspector 构建在 meson setup 失败（无告警）",
+    "errors": []
+   },
+   "h(H^1) x lib(M)": {
+    "status": "ok",
+    "mode": "同上，缺陷与库版本无关",
+    "errors": []
+   },
+   "h(H) x lib(M)": {
+    "status": "ok",
+    "mode": "introspector 时剔除 -fuse-ld=gold、开 LTO，依赖预装到 /deps",
+    "errors": []
+   }
+  },
+  "explicit_signal": null,
+  "silent_signal": "introspector 流水线在 meson setup 阶段失败，但只有该流水线的日志里有痕迹；libfuzzer/afl/honggfuzz 构建全绿、fuzz 持续运行、无任何告警。H 自述 broken since Feb 2025，实际坏了 13 个月。",
+  "verdict": "PASS",
+  "evidence_level": "B",
+  "checks": [
+   {
+    "check": "H^1 build.sh 无 introspector 分支",
+    "pass": true,
+    "detail": "grep 'introspector' 命中 0 次；H 版命中 5 次"
+   },
+   {
+    "check": "H 明确移除 -fuse-ld=gold",
+    "pass": true,
+    "detail": "`MESON_CFLAGS=\"${CFLAGS//-fuse-ld=gold/ }\"` 只在 SANITIZER==introspector 时生效"
+   },
+   {
+    "check": "H 自述坏了 13 个月",
+    "pass": true,
+    "detail": "提交说明：broken since Feb. 2025"
+   },
+   {
+    "check": "依赖内联编译会稀释覆盖率",
+    "pass": true,
+    "detail": "H^1 build.sh 里 glib/freetype2 均源码内联；H 改成预装 /deps + FILES_TO_AVOID"
+   },
+   {
+    "check": "patch_id 唯一",
+    "pass": true,
+    "detail": "0c654a4c… 未出现在其余样本中"
+   }
+  ],
+  "budget_note": "没有本地跑 introspector 构建（需要 OSS-Fuzz 的 introspector 镜像与 SANITIZER=introspector 环境）。结论依据 H 的提交说明、H 与 H^1 两份构建脚本的逐行对照，以及 meson#6377 这一上游已知行为。"
+ },
+ "urls": {
+  "M": "https://gitlab.freedesktop.org/cairo/cairo/-/commit/b1bf71663dda5f3c90f2f017b665ed157b721e25",
+  "M_parent": "https://gitlab.freedesktop.org/cairo/cairo/-/commit/8e3ac5e404f45b92ea186ad7a776b5e5160f38ac",
+  "H": "https://github.com/google/oss-fuzz/commit/7ef4b3f3546ddc107eb417c17abded775a1b0106"
+ }
+}

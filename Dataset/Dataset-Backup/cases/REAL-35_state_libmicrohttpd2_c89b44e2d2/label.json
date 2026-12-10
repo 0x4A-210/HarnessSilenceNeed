@@ -1,0 +1,129 @@
+{
+ "schema": "3.0",
+ "id": "REAL-35",
+ "label": "positive",
+ "need_visibility": "explicit",
+ "degradation_type": "state",
+ "mix_components": null,
+ "introduced_by_this_change": true,
+ "discovery_route": "mined",
+ "gt_source": "oss_fuzz_fix",
+ "change_origin": "real",
+ "canonical_repo": "https://git.gnunet.org/libmicrohttpd2.git",
+ "event_key": {
+  "harness": "projects/libmicrohttpd2/connection_helper.cpp",
+  "gap_signature": "sha256:29562c690803b602f243c5d9a55b2217901ad0ca87d6babd45f3eff48bb02ba3",
+  "harness_introduced_at": "dbda6df50c6f3338854ddb70318b29b9705407ee"
+ },
+ "uniqueness": {
+  "patch_id": "64db44ee10b1f5d9a953b62c1bb82ab2f4f17b86"
+ },
+ "gap": {
+  "lines": [
+   "projects/libmicrohttpd2/connection_helper.cpp:178-179",
+   "projects/libmicrohttpd2/fuzz_connection.cpp:133"
+  ],
+  "blockers": [
+   {
+    "kind": "state_conn_timeout_data_restructured",
+    "detail": "M=dbda6df（2025-12-24，\"Moved connection timeout data to dedicated struct\"）把 MHD_Connection 上两个平铺字段 connection_timeout_ms（最大空闲毫秒）与 last_activity（最后活动时刻）搬进新结构 struct mhd_ConnTimeoutData { uint_fast32_t milsec; uint_fast64_t last_act; mhd_DLNKDL_LINKS(MHD_Connection,tmout_list); }，字段名同时改为 c.timeout.milsec / c.timeout.last_act，并给结构体加了按超时排序的双向链表节点。同一串重构里 11a54be（2025-12-23）把 mhd_stream_is_timeout_expired 改名为 mhd_conn_is_timeout_expired。H^1 的 connection_helper.cpp:178-179 仍写 c.connection_timeout_ms / c.last_activity，fuzz_connection.cpp:133 仍调用 mhd_stream_is_timeout_expired，两处在 C++ 下都是编译期硬失败（no member named / use of undeclared identifier）。"
+   }
+  ]
+ },
+ "evidence": [
+  "M=dbda6df（2025-12-24）的 mhd_connection.h hunk：新增 struct mhd_ConnTimeoutData（milsec / last_act / tmout_list），并把 MHD_Connection 里的 connection_timeout_ms 与 last_activity 两个字段替换为 timeout 成员",
+  "M 同时改 conn_timeout.c（36 行）、daemon_add_conn.c、upgrade_proc.c、conn_get_info.c、events_process.c：所有读写点都改成 c->timeout.milsec / c->timeout.last_act",
+  "同一串重构的相邻提交：72e0245（2025-12-22，超时单位从秒改毫秒）、11a54be（2025-12-23，mhd_stream_is_timeout_expired → mhd_conn_is_timeout_expired）、808dd87（2025-12-26，自动关闭所有过期连接）——M 是这条链上直接动 MHD_Connection 布局的那一步",
+  "H^1 的 connection_helper.cpp:178-179 仍是 c.connection_timeout_ms = fdp.ConsumeIntegralInRange<uint32_t>(0, 4096); c.last_activity = 0;",
+  "H^1 的 fuzz_connection.cpp:133 仍是 mhd_stream_is_timeout_expired(&connection);",
+  "H=c89b44e2d2（#14842，2026-01-26）只改 3 处：connection_helper.cpp 的两个字段名改成 c.timeout.milsec / c.timeout.last_act，fuzz_connection.cpp 的函数名改成 mhd_conn_is_timeout_expired",
+  "探针（verification/probe.log）：同一段 probe.cc 对 M^1(9f8d567) 的 mhd_connection.h rc=0，对 M(dbda6df) rc=1，报 no member named 'connection_timeout_ms' 与 'last_activity'"
+ ],
+ "rationale": {
+  "zh": "M 把「连接的空闲超时状态」整个搬了家：原来 MHD_Connection 上并排两个字段（能闲多久、最后一次网络活动在什么时刻），M 之后变成一个专用子结构 mhd_ConnTimeoutData，里面除了这两个量还多了按超时排序的双向链表节点 tmout_list——也就是说超时状态从「两个标量」升级成「一个带链表挂接的状态对象」。harness 的 connection_helper.cpp 直接给这两个字段赋值，本质上是在手工给连接造超时状态；字段不在原处之后，C++ 编译直接失败。\n\n为什么记 state 而不是 api：这次重构不是单纯的签名/命名调整（那类归 api），而是把「连接是否过期」这一状态的存储形态、命名与挂接方式一并改掉，同一串提交里还顺带把时间单位从秒改成毫秒（72e0245）、把 `stream` 前缀的函数统一改成 `conn`（11a54be）、并新增「自动关闭所有过期连接」（808dd87）。harness 依赖的是旧的超时状态建模，M 之后这套建模不存在了。\n\nintroduced_by_this_change=true：M^1 上 harness 能正常编译（探针 [A] rc=0），M 上不能（[B] rc=1）。H 的修复也只是把三处名字换成新名，没有别的语义改动，反证缺陷完全由 M 引入。",
+  "en": "M relocates the connection's idle-timeout state: two flat fields on MHD_Connection (how long it may idle, when it last saw network activity) become a dedicated struct mhd_ConnTimeoutData that also carries a doubly-linked node for the timeout-ordered list. The harness assigns those two fields directly, i.e. it hand-builds the timeout state of a connection; once they move, C++ compilation fails. Classified as state rather than api because the change is not a mere signature/rename - it re-models how timeout state is stored, named and linked (the same series also switches units from seconds to milliseconds in 72e0245, renames stream_* to conn_* in 11a54be, and adds automatic closing of all expired connections in 808dd87). introduced_by_this_change is true: the harness compiles on M^1 (probe [A] rc=0) and does not on M (probe [B] rc=1)."
+ },
+ "verification": {
+  "strict_git": {
+   "M": "dbda6df50c6f3338854ddb70318b29b9705407ee",
+   "M_parent": "9f8d5675a8d2c3f386f806c6ecc7fffcf40ecdbf",
+   "M_on_mainline": true,
+   "M_date": "2025-12-24",
+   "M_subject": "Moved connection timeout data to dedicated struct",
+   "harness_exists_at": [
+    "H^1",
+    "H"
+   ],
+   "harness_note": "harness 在 oss-fuzz；M 在 libmicrohttpd2（git.gnunet.org）。H^1 的 fuzz_connection.cpp 由 H 补丁反向应用得到；connection_helper.cpp 因 jsDelivr 对该文件返回 403，取自 WZ-15 的 H^1（bdaf4b657f 的父版本），两者在该文件上逐字相同（第 178-179 行同为旧字段名）。H 的父提交未取到（GitHub API 502）。",
+   "H": "c89b44e2d2eeda2c94051af7ce9f3d4deb19e32e",
+   "H_date": "2026-01-26",
+   "H_subject": "[PATCH] libmicrohttpd2: fix build (#14842)",
+   "H_symbols_in_diff": [
+    "connection_timeout_ms",
+    "last_activity",
+    "timeout.milsec",
+    "timeout.last_act",
+    "mhd_stream_is_timeout_expired",
+    "mhd_conn_is_timeout_expired"
+   ]
+  },
+  "compile_matrix": {
+   "h(M^1) x lib(M^1)": {
+    "status": "ok",
+    "mode": "旧字段、旧函数名都在",
+    "errors": []
+   },
+   "h(M^1) x lib(M)": {
+    "status": "compile_error",
+    "mode": "connection_helper.cpp:178-179 与 fuzz_connection.cpp:133 同时失效",
+    "errors": [
+     "tmo/probe.cc:6:5: error: no member named 'connection_timeout_ms' in 'MHD_Connection'",
+     "tmo/probe.cc:7:5: error: no member named 'last_activity' in 'MHD_Connection'",
+     "error: use of undeclared identifier 'mhd_stream_is_timeout_expired'"
+    ]
+   },
+   "h(H) x lib(M)": {
+    "status": "ok",
+    "mode": "三处改名后编译通过",
+    "errors": []
+   }
+  },
+  "explicit_signal": "C++ 编译期硬失败（no member named / use of undeclared identifier）。见 verification/probe.log。",
+  "silent_signal": null,
+  "verdict": "PASS",
+  "evidence_level": "B",
+  "checks": [
+   {
+    "check": "M 真的搬了这两个字段",
+    "pass": true,
+    "detail": "dbda6df 的 mhd_connection.h 新增 mhd_ConnTimeoutData 并删掉 connection_timeout_ms / last_activity"
+   },
+   {
+    "check": "M^1 上 harness 可编译",
+    "pass": true,
+    "detail": "probe [A] rc=0"
+   },
+   {
+    "check": "M 上 harness 编译失败",
+    "pass": true,
+    "detail": "probe [B] rc=1，两条 no member named"
+   },
+   {
+    "check": "H 只改名字",
+    "pass": true,
+    "detail": "H diff 三处 1:1 替换，无逻辑改动"
+   },
+   {
+    "check": "patch_id 唯一",
+    "pass": true,
+    "detail": "64db44ee… 未出现在其余样本中"
+   }
+  ],
+  "budget_note": "未整包构建 libmicrohttpd2。探针为单编译单元 -fsyntax-only；[B] 里另有一条 MHD_SUPPORT_HTTP2 宏不匹配错误，来自跨版本复用的 config 头（M 树未重新 configure），与本条缺陷无关。"
+ },
+ "urls": {
+  "M": "https://git.gnunet.org/libmicrohttpd2.git/commit/?id=dbda6df50c6f3338854ddb70318b29b9705407ee",
+  "M_parent": "https://git.gnunet.org/libmicrohttpd2.git/commit/?id=9f8d5675a8d2c3f386f806c6ecc7fffcf40ecdbf",
+  "H": "https://github.com/google/oss-fuzz/commit/c89b44e2d2eeda2c94051af7ce9f3d4deb19e32e"
+ }
+}
