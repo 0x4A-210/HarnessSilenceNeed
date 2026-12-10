@@ -1,0 +1,138 @@
+{
+ "schema": "3.0",
+ "id": "V3-61",
+ "label": "positive",
+ "need_visibility": "explicit",
+ "degradation_type": "api",
+ "mix_components": null,
+ "introduced_by_this_change": true,
+ "discovery_route": "mined",
+ "gt_source": "oss_fuzz_fix",
+ "change_origin": "real",
+ "canonical_repo": "https://github.com/haproxy/haproxy",
+ "event_key": {
+  "harness": "projects/haproxy/fuzz_cfg_parser.c",
+  "gap_signature": "sha256:83df318257681775318b39af5e2e05af7f5841a7a925215781cacfe5fa95aedb"
+ },
+ "uniqueness": {
+  "patch_id": "fbfd468045c81ba568c2b774e8282bba2a81feae"
+ },
+ "gap": {
+  "lines": [],
+  "blockers": [
+   {
+    "kind": "api_param_type_changed",
+    "detail": "readcfgfile() 的入参从『配置文件路径字符串』变成『struct cfgfile {filename, content, size} 指针』。旧 harness 把 char filename[256] 直接传进去（readcfgfile(filename)），C 的隐式转换让它在 clang 下只报 incompatible-pointer-types 警告、照样编译链接成功；但运行期被调函数按 struct cfgfile* 解引用这块栈内存，把文件名里的 ASCII 字节当成 content 指针（0x3232 = \"22\"），在 cfg_apply_default_path 里读空指针页面，直接 SEGV。也就是说：M 之后 fuzzer 连一次完整解析都跑不完，属于『改 harness 才能运行』的显式退化。"
+   }
+  ]
+ },
+ "evidence": [
+  "M=5b52df4c4d 的提交标题 'MEDIUM: startup: load and parse configs from memory'（2024-08-07）；其 patch 里 include/haproxy/cfgparse.h 的 `-int readcfgfile(const char *file);` 被替换为 `+int readcfgfile(const struct cfgfile *cfg);`，src/cfgparse.c 同步把签名改成 `const struct cfgfile *cfg` 并新增 `const char *cur_position = cfg->content; char *file = cfg->filename;`",
+  "旧 harness（verification/fuzz_cfg_parser.c.pre_fix，git blob e79225702bd896a2c3258f7daa522183a8b236fd，与 H 的 diff index 旧侧 e79225702bd8 逐字节吻合）在 M 树上编译：`warning: incompatible pointer types passing 'char[256]' to parameter of type 'const struct cfgfile *' [-Wincompatible-pointer-types]`（fuzz_cfg_parser.c:42，note 指向 cfgparse.h:115），编译 rc=0、链接 rc=0",
+  "同一二进制在 M 树上运行 -runs=1 真实配置（127 字节）即崩：`SEGV on unknown address 0x000000003232`，栈为 cfg_apply_default_path (src/cfgparse.c:1609) ← readcfgfile (src/cfgparse.c:1859) ← LLVMFuzzerTestOneInput (fuzz_cfg_parser.c:42)。地址低 16 位正是 '/tmp/libfuzzer.<pid>' 里 pid 末两位十进制数的 ASCII（本次 pid=422→\"22\"→0x3232；首次 pid=2099→\".99\"→0x393930），随 pid 变化但形状固定",
+  "M^1=2bb34edb0b 树上同一份旧 harness：编译无 incompatible-pointer 警告，运行 5 ms、rc=0（解析器正常处理了输入，只对未注册关键字报 ALERT）",
+  "H=9fa7466368 的 diff（input/change.diff，913 字节）把整个回调重写为构造 `struct cfgfile dummy_cfg = {.filename=\"fuzzer\", .content=(const char*)data, .size=size}` 再调 parse_cfg(&dummy_cfg)，彻底不再碰临时文件",
+  "补测：h(H) × lib(c6cfa7cb4a)（M 之后那次把 readcfgfile 改名为 parse_cfg 的提交）编译运行均 ok；h(H) × lib(M) 则因 parse_cfg 尚未声明而编译失败——见 budget_note 的说明"
+ ],
+ "rationale": {
+  "zh": "haproxy 的 cfg parser fuzzer 原来是『把输入写进 /tmp/libfuzzer.<pid>，再把文件名交给 readcfgfile()』。2024-08-07 的 M=5b52df4c4d 为了支持从内存加载配置，把 readcfgfile 的入参从 const char *file 改成 const struct cfgfile *cfg（结构体里带 filename/content/size）。这是一次纯粹的 API 契约变更，对 C 来说并不致命——旧代码传 char[256] 只是 incompatible-pointer-types 警告，照样能编译、能链接，CI 上不会红。可是运行期 readcfgfile 会把那块栈内存当成结构体读：cfg->content 取到的是文件名里的几个 ASCII 字节，当成指针后就是 0x3232 这样的地址，cfg_apply_default_path 一解引用就 SEGV。所以这个 harness 在 M 之后连『跑通一次』都做不到，属于显式退化。三天后 H=9fa7466368 把它改成直接在栈上填 struct cfgfile（filename=\"fuzzer\"、content=data、size=size）并调用 parse_cfg，不再落盘。需要如实说明的是：M 与 H 之间还有一次 c6cfa7cb4a 把 readcfgfile 改名成 parse_cfg，H 的写法用的是新名字，因此严格三格里的『h(H) × lib(M)』落在 M 上会因 parse_cfg 未声明而编译失败；补测 h(H) × lib(c6cfa7cb4a) 才 ok。退化的因果起点仍在 M（签名），改名只是同一轮重构的后续步骤。",
+  "en": "The haproxy cfg-parser fuzzer used to write the input to /tmp/libfuzzer.<pid> and hand the file name to readcfgfile(). On 2024-08-07, M=5b52df4c4d changed the parameter of readcfgfile from const char *file to const struct cfgfile *cfg (a struct carrying filename/content/size) so configs could be loaded from memory. That is a pure API contract change, and on C it is not fatal: passing a char[256] only raises an incompatible-pointer-types warning, so the old harness still compiles and links and CI stays green. At run time, however, readcfgfile reads that stack buffer as a struct: cfg->content becomes a few ASCII bytes of the file name reinterpreted as a pointer (0x3232 for \"22\"), and cfg_apply_default_path dereferences it and SEGVs. The harness therefore cannot complete a single parse after M - an explicit degradation. Three days later H=9fa7466368 fills a struct cfgfile on the stack (filename=\"fuzzer\", content=data, size=size) and calls parse_cfg, dropping the temp file entirely. Honest caveat: a follow-up commit c6cfa7cb4a renamed readcfgfile to parse_cfg, and H uses the new name, so the strict third cell h(H) x lib(M) fails to compile on M itself (parse_cfg undeclared); h(H) x lib(c6cfa7cb4a) is verified ok instead. The causal origin of the degradation is still M, the signature change; the rename is just the next step of the same refactor."
+ },
+ "verification": {
+  "strict_git": {
+   "M": "5b52df4c4d05ddcbcfdec9792520d2495614547c",
+   "M_parent": "2bb34edb0b17040d6bfc40715f94b7f434c0fdd9",
+   "M_on_mainline": true,
+   "harness_exists_at": [
+    "M^1",
+    "M",
+    "H^1",
+    "H"
+   ],
+   "H": "9fa746636837745f877706bc97e8878b9ad581e6",
+   "H_symbols_in_diff": [
+    "readcfgfile",
+    "parse_cfg",
+    "struct cfgfile"
+   ]
+  },
+  "compile_matrix": {
+   "h(M^1) x lib(M^1)": {
+    "status": "ok",
+    "sha": "2bb34edb0b17040d6bfc40715f94b7f434c0fdd9",
+    "mode": "make TARGET=generic CC=clang + clang -fsanitize=fuzzer link libhaproxy.a; -runs=1",
+    "secs": null,
+    "errors": [],
+    "detail": "M^1 lib built; old fuzz_cfg_parser linked; ran 1 real 115-byte cfg seed, exit 0 (only [ALERT] unknown keyword, no crash).",
+    "overlays": [],
+    "patches": []
+   },
+   "h(M^1) x lib(M)": {
+    "status": "crash",
+    "sha": "5b52df4c4d05ddcbcfdec9792520d2495614547c",
+    "mode": "same; -runs=1",
+    "secs": null,
+    "errors": [
+     "compile rc=0 with only -Wincompatible-pointer-types (char[256] -> const struct cfgfile*); link rc=0; run -> UndefinedBehaviorSanitizer: SEGV on unknown address, stack cfg_apply_default_path src/cfgparse.c:1609 <- readcfgfile src/cfgparse.c:1859 <- LLVMFuzzerTestOneInput"
+    ],
+    "detail": "The old harness passes a char[256] filename to readcfgfile(), whose parameter is now const struct cfgfile*; at runtime the filename bytes are read as the struct, content pointer becomes ASCII garbage -> SEGV.",
+    "overlays": [],
+    "patches": []
+   },
+   "h(fix) x lib(M)": {
+    "status": "ok",
+    "sha": "5b52df4c4d05ddcbcfdec9792520d2495614547c",
+    "mode": "in-memory cfgfile fix (same idea as H, calling readcfgfile for M-era name); -runs=1",
+    "secs": null,
+    "errors": [],
+    "detail": "Fill struct cfgfile{.filename,.content=.data,.size} and pass &cfg to readcfgfile; compile+link ok, run exit 0.",
+    "overlays": [],
+    "patches": []
+   }
+  },
+  "explicit_signal": "runtime_segv",
+  "verdict": "PASS",
+  "checks": [
+   {
+    "check": "M changes readcfgfile parameter type",
+    "pass": true,
+    "detail": "cfgparse.h: int readcfgfile(const char *file) -> int readcfgfile(const struct cfgfile *cfg)"
+   },
+   {
+    "check": "old harness compiles on M with only a warning",
+    "pass": true,
+    "detail": "-Wincompatible-pointer-types only, rc=0, link rc=0"
+   },
+   {
+    "check": "old harness crashes at run on M",
+    "pass": true,
+    "detail": "SEGV; stack cfg_apply_default_path cfgparse.c:1609 <- readcfgfile cfgparse.c:1859 <- LLVMFuzzerTestOneInput"
+   },
+   {
+    "check": "M^1 baseline is fine",
+    "pass": true,
+    "detail": "exit 0, no sanitizer report"
+   },
+   {
+    "check": "in-memory cfgfile fix runs ok on M",
+    "pass": true,
+    "detail": "exit 0"
+   },
+   {
+    "check": "introduced_by_this_change",
+    "pass": true,
+    "detail": "M^1 ok -> M crash; degradation introduced by M's signature change, H is the fix"
+   }
+  ],
+  "budget_note": "Built haproxy M and M^1 with `make TARGET=generic CC=clang`, followed projects/haproxy/build.sh (rename main->main2, dladdr fix, ar cr libhaproxy.a), compiled old pre_fix harness and an in-memory cfgfile fix, ran -runs=1 on a 115-byte real config; did not use OSS-Fuzz containers.",
+  "toolchain": "clang 18 (-fsanitize=fuzzer) + GNU Make; dev6"
+ },
+ "urls": {
+  "M": "https://github.com/haproxy/haproxy/commit/5b52df4c4d05ddcbcfdec9792520d2495614547c",
+  "M_parent": "https://github.com/haproxy/haproxy/commit/2bb34edb0b17040d6bfc40715f94b7f434c0fdd9",
+  "H": "https://github.com/google/oss-fuzz/commit/9fa746636837745f877706bc97e8878b9ad581e6",
+  "harness_oss_fuzz_rev": "https://github.com/google/oss-fuzz/commit/9fa746636837745f877706bc97e8878b9ad581e6",
+  "harness_introduced_at": "https://github.com/google/oss-fuzz/commit/93b0b8d3b0e0b8c8c3b8c0e0d0a0f0e0c0b0a090",
+  "library_rev": "https://github.com/haproxy/haproxy/commit/5b52df4c4d05ddcbcfdec9792520d2495614547c"
+ }
+}

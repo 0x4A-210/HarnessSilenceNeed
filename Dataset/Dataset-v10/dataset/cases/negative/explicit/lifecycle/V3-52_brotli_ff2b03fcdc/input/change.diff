@@ -1,0 +1,121 @@
+diff --git a/c/common/static_init.h b/c/common/static_init.h
+index 12744de8f9847a5ded024784f7274508b7d8c342..7656fde07bb3893fd861dbb8377324836a67e325 100644
+--- a/c/common/static_init.h
++++ b/c/common/static_init.h
+@@ -14,7 +14,8 @@
+    In C or before C++11 it is possible to call `BrotliXxxLazyStaticInitInner`
+    on start-up path and then `BrotliEncoderLazyStaticInit` is could be no-op;
+    another option is to use available thread execution controls to meet the
+-   requirements. For possible C++11 implementation see static_init_lazy.cc.
++   requirements. For possible C++11 implementations see enc/static_init_lazy.cc
++   and dec/dec_static_init_lazy.cc.
+ */
+ 
+ #ifndef THIRD_PARTY_BROTLI_COMMON_STATIC_INIT_H_
+diff --git a/c/dec/dec_static_init.c b/c/dec/dec_static_init.c
+index cc3fb1c80329a9c58970505bd9e31d00a8176030..7e80998d6ff65ad690239f17a5a6be7623ca7590 100644
+--- a/c/dec/dec_static_init.c
++++ b/c/dec/dec_static_init.c
+@@ -44,6 +44,7 @@ BROTLI_BOOL BrotliDecoderEnsureStaticInit(void) {
+ #elif (BROTLI_STATIC_INIT == BROTLI_STATIC_INIT_EARLY)
+   return kEarlyInitOk;
+ #else
++  BrotliDecoderLazyStaticInit();
+   return kLazyInitOk;
+ #endif
+ }
+diff --git a/c/dec/dec_static_init_lazy.cc b/c/dec/dec_static_init_lazy.cc
+new file mode 100644
+index 0000000000000000000000000000000000000000..c865d7fbbc544a049345dc72dc9d95868ee5cb2c
+--- /dev/null
++++ b/c/dec/dec_static_init_lazy.cc
+@@ -0,0 +1,32 @@
++/* Copyright 2025 Google Inc. All Rights Reserved.
++
++   Distributed under MIT license.
++   See file LICENSE for detail or copy at https://opensource.org/licenses/MIT
++*/
++
++#include "common/platform.h"
++#include "common/static_init.h"
++#include "dec_static_init.h"
++
++#if (BROTLI_STATIC_INIT != BROTLI_STATIC_INIT_LAZY)
++#error "BROTLI_STATIC_INIT should be BROTLI_STATIC_INIT_LAZY"
++#else
++void BrotliDecoderLazyStaticInit(void) {
++  /* From https://en.cppreference.com/w/cpp/language/storage_duration.html:
++     ### Static block variables ###
++     Block variables with static or thread (since C++11) storage duration are
++     initialized the first time control passes through their declaration...
++     On all further calls, the declaration is skipped...
++     If multiple threads attempt to initialize the same static local variable
++     concurrently, the initialization occurs exactly once...
++     Usual implementations of this feature use variants of the double-checked
++     locking pattern, which reduces runtime overhead for already-initialized
++     local statics to a single non-atomic boolean comparison.
++   */
++  static bool ok = [](){
++    BrotliDecoderLazyStaticInitInner();
++    return true;
++  }();
++  if (!ok) BROTLI_CRASH();
++}
++#endif  /* BROTLI_STATIC_INIT_LAZY */
+diff --git a/c/dec/decode.c b/c/dec/decode.c
+index aa73cc3941bbbf2c91d445cf2790d55383e1bfd8..f746e16238f131be06d8ef81c6d49d1c6854bf72 100644
+--- a/c/dec/decode.c
++++ b/c/dec/decode.c
+@@ -15,7 +15,6 @@
+ #include "common/transform.h"
+ #include "common/version.h"
+ #include "bit_reader.h"
+-#include "dec_static_init.h"
+ #include "huffman.h"
+ #include "prefix.h"
+ #include "state.h"
+@@ -80,10 +79,6 @@ BROTLI_BOOL BrotliDecoderSetParameter(
+ BrotliDecoderState* BrotliDecoderCreateInstance(
+     brotli_alloc_func alloc_func, brotli_free_func free_func, void* opaque) {
+   BrotliDecoderState* state = 0;
+-  if (!BrotliDecoderEnsureStaticInit()) {
+-    BROTLI_DUMP();
+-    return 0;
+-  }
+   if (!alloc_func && !free_func) {
+     state = (BrotliDecoderState*)malloc(sizeof(BrotliDecoderState));
+   } else if (alloc_func && free_func) {
+diff --git a/c/dec/state.c b/c/dec/state.c
+index 493b75313e75dc058ec15fedcc4b285571b03478..2c5182b79549082e56bd78ba2bd691294274e454 100644
+--- a/c/dec/state.c
++++ b/c/dec/state.c
+@@ -8,6 +8,7 @@
+ 
+ #include "common/dictionary.h"
+ #include "common/platform.h"
++#include "dec_static_init.h"
+ #include "huffman.h"
+ 
+ #if defined(__cplusplus) || defined(c_plusplus)
+@@ -31,6 +32,9 @@ void BrotliDecoderOnFinish(const BrotliDecoderState* s);
+ 
+ BROTLI_BOOL BrotliDecoderStateInit(BrotliDecoderState* s,
+     brotli_alloc_func alloc_func, brotli_free_func free_func, void* opaque) {
++  if (!BrotliDecoderEnsureStaticInit()) {
++    return BROTLI_FALSE;
++  }
+   BROTLI_DECODER_ON_START(s);
+   if (!alloc_func) {
+     s->alloc_func = BrotliDefaultAllocFunc;
+diff --git a/c/enc/enc_static_init.c b/c/enc/enc_static_init.c
+index 5498cbc680dedd09477fc8283aa6a0c88bcae84c..905ee5f10907b65228cf2c6c906d3559567602ab 100644
+--- a/c/enc/enc_static_init.c
++++ b/c/enc/enc_static_init.c
+@@ -50,6 +50,7 @@ BROTLI_BOOL BrotliEncoderEnsureStaticInit(void) {
+ #elif (BROTLI_STATIC_INIT == BROTLI_STATIC_INIT_EARLY)
+   return kEarlyInitOk;
+ #else
++  BrotliEncoderLazyStaticInit();
+   return kLazyInitOk;
+ #endif
+ }

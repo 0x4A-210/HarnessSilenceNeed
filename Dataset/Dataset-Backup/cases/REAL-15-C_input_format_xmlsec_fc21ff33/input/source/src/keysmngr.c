@@ -1,0 +1,867 @@
+/**
+ * XML Security Library (http://www.aleksey.com/xmlsec).
+ *
+ * This is free software; see the Copyright file in the source distribution for precise wording.
+ *
+ * Copyright (C) 2002-2026 Aleksey Sanin <aleksey@aleksey.com>. All Rights Reserved.
+ */
+/**
+ * @addtogroup xmlsec_core_keysmngr
+ * @brief Keys manager object functions.
+ */
+#include "globals.h"
+
+#include <stdlib.h>
+#include <string.h>
+#include <ctype.h>
+
+#include <libxml/chvalid.h>
+#include <libxml/tree.h>
+#include <libxml/parser.h>
+
+#include <xmlsec/xmlsec.h>
+#include <xmlsec/xmltree.h>
+#include <xmlsec/list.h>
+#include <xmlsec/keys.h>
+#include <xmlsec/keysmngr.h>
+#include <xmlsec/errors.h>
+#include <xmlsec/parser.h>
+#include <xmlsec/private.h>
+
+#include "cast_helpers.h"
+
+/******************************************************************************
+ *
+ * Keys Manager
+ *
+ *****************************************************************************/
+/**
+ * @brief Creates a new keys manager.
+ * @details Creates new keys manager. Caller is responsible for freeing it with
+ * #xmlSecKeysMngrDestroy function.
+ *
+ * @return the pointer to newly allocated keys manager or NULL if
+ * an error occurs.
+ */
+xmlSecKeysMngrPtr
+xmlSecKeysMngrCreate(void) {
+    xmlSecKeysMngrPtr mngr;
+    int ret;
+
+    /* Allocate a new xmlSecKeysMngr and fill the fields. */
+    mngr = (xmlSecKeysMngrPtr)xmlMalloc(sizeof(xmlSecKeysMngr));
+    if(mngr == NULL) {
+        xmlSecMallocError(sizeof(xmlSecKeysMngr), NULL);
+        return(NULL);
+    }
+    memset(mngr, 0, sizeof(xmlSecKeysMngr));
+
+    ret = xmlSecPtrListInitialize(&(mngr->storesList), xmlSecKeyDataStorePtrListId);
+    if(ret < 0) {
+        xmlSecInternalError("xmlSecPtrListInitialize(xmlSecKeyDataStorePtrListId)", NULL);
+        xmlFree(mngr);
+        return(NULL);
+    }
+
+    return(mngr);
+}
+
+/**
+ * @brief Destroys a keys manager.
+ * @details Destroys keys manager created with #xmlSecKeysMngrCreate function.
+ * @param mngr the pointer to keys manager.
+ */
+void
+xmlSecKeysMngrDestroy(xmlSecKeysMngrPtr mngr) {
+    xmlSecAssert(mngr != NULL);
+
+    /* destroy keys store */
+    if(mngr->keysStore != NULL) {
+        xmlSecKeyStoreDestroy(mngr->keysStore);
+    }
+
+    /* destroy other data stores */
+    xmlSecPtrListFinalize(&(mngr->storesList));
+
+    memset(mngr, 0, sizeof(xmlSecKeysMngr));
+    xmlFree(mngr);
+}
+
+/**
+ * @brief Looks up a key in the keys manager keys store.
+ * @details Looks up key in the keys manager keys store. The caller is responsible
+ * for destroying the returned key using #xmlSecKeyDestroy method.
+ * @param mngr the pointer to keys manager.
+ * @param name the desired key name.
+ * @param keyInfoCtx the pointer to &lt;dsig:KeyInfo/&gt; node processing context.
+ *
+ * @return the pointer to a key or NULL if key is not found or an error occurs.
+ */
+xmlSecKeyPtr
+xmlSecKeysMngrFindKey(xmlSecKeysMngrPtr mngr, const xmlChar* name, xmlSecKeyInfoCtxPtr keyInfoCtx) {
+    xmlSecKeyStorePtr store;
+
+    xmlSecAssert2(mngr != NULL, NULL);
+    xmlSecAssert2(keyInfoCtx != NULL, NULL);
+
+    store = xmlSecKeysMngrGetKeysStore(mngr);
+    if(store == NULL) {
+        /* there is no keys store, so the key cannot be found; this is not treated as an error */
+        return(NULL);
+    }
+
+    return(xmlSecKeyStoreFindKey(store, name, keyInfoCtx));
+}
+
+/**
+ * @brief Looks up a key by X.509 data in the keys manager keys store.
+ * @details Looks up key in the keys manager keys store. The caller is responsible
+ * for destroying the returned key using #xmlSecKeyDestroy method.
+ * @param mngr the pointer to keys manager.
+ * @param x509Data the X509 data to use for searching the keys.
+ * @param keyInfoCtx the pointer to &lt;dsig:KeyInfo/&gt; node processing context.
+ *
+ * @return the pointer to a key or NULL if key is not found or an error occurs.
+ */
+xmlSecKeyPtr
+xmlSecKeysMngrFindKeyFromX509Data(xmlSecKeysMngrPtr mngr, xmlSecKeyX509DataValuePtr x509Data, xmlSecKeyInfoCtxPtr keyInfoCtx) {
+    xmlSecKeyStorePtr store;
+
+    xmlSecAssert2(mngr != NULL, NULL);
+    xmlSecAssert2(x509Data != NULL, NULL);
+    xmlSecAssert2(keyInfoCtx != NULL, NULL);
+
+    store = xmlSecKeysMngrGetKeysStore(mngr);
+    if(store == NULL) {
+        /* there is no keys store, so the key cannot be found; this is not treated as an error */
+        return(NULL);
+    }
+
+    return(xmlSecKeyStoreFindKeyFromX509Data(store, x509Data, keyInfoCtx));
+}
+
+
+/**
+ * @brief Adopts keys store in the keys manager @p mngr.
+ * @details Adopts keys store @p store in the keys manager @p mngr. If the keys
+ * manager already has a keys store, the previously adopted store is destroyed.
+ * @param mngr the pointer to keys manager.
+ * @param store the pointer to keys store.
+ *
+ * @return 0 on success or a negative value if an error occurs.
+ */
+int
+xmlSecKeysMngrAdoptKeysStore(xmlSecKeysMngrPtr mngr, xmlSecKeyStorePtr store) {
+    xmlSecAssert2(mngr != NULL, -1);
+    xmlSecAssert2(xmlSecKeyStoreIsValid(store), -1);
+
+    if(mngr->keysStore == store) {
+        /* already adopted, nothing to do */
+        return(0);
+    }
+    if(mngr->keysStore != NULL) {
+        xmlSecKeyStoreDestroy(mngr->keysStore);
+    }
+    mngr->keysStore = store;
+
+    return(0);
+}
+
+/**
+ * @brief Gets the keys store.
+ * @param mngr the pointer to keys manager.
+ *
+ * @return the keys store in the keys manager @p mngr or NULL if
+ * there is no store or an error occurs.
+ */
+xmlSecKeyStorePtr
+xmlSecKeysMngrGetKeysStore(xmlSecKeysMngrPtr mngr) {
+    xmlSecAssert2(mngr != NULL, NULL);
+
+    return(mngr->keysStore);
+}
+
+/**
+ * @brief Adopts data store in the keys manager.
+ * @details Adopts data store @p store in the keys manager. If a data store of
+ * the same klass is already adopted, the new store replaces it: the replacement
+ * is done with #xmlSecPtrListSet() which destroys the previously stored item
+ * (if any).
+ * @param mngr the pointer to keys manager.
+ * @param store the pointer to data store.
+ *
+ * @return 0 on success or a negative value if an error occurs.
+ */
+int
+xmlSecKeysMngrAdoptDataStore(xmlSecKeysMngrPtr mngr, xmlSecKeyDataStorePtr store) {
+    xmlSecKeyDataStorePtr tmp;
+    xmlSecSize pos, size;
+
+    xmlSecAssert2(mngr != NULL, -1);
+    xmlSecAssert2(xmlSecKeyDataStoreIsValid(store), -1);
+
+    size = xmlSecPtrListGetSize(&(mngr->storesList));
+    for(pos = 0; pos < size; ++pos) {
+        tmp = (xmlSecKeyDataStorePtr)xmlSecPtrListGetItem(&(mngr->storesList), pos);
+        if((tmp != NULL) && (tmp->id == store->id)) {
+            if(tmp == store) {
+                /* already adopted, nothing to do */
+                return(0);
+            }
+            return(xmlSecPtrListSet(&(mngr->storesList), store, pos));
+        }
+    }
+
+    return(xmlSecPtrListAdd(&(mngr->storesList), store));
+}
+
+
+/**
+ * @brief Looks up a data store by klass in the keys manager.
+ * @details Looks up the data store of given klass @p id in the keys manager.
+ * @param mngr the pointer to keys manager.
+ * @param id the desired data store klass.
+ *
+ * @return pointer to data store or NULL if it is not found or an error
+ * occurs.
+ */
+xmlSecKeyDataStorePtr
+xmlSecKeysMngrGetDataStore(xmlSecKeysMngrPtr mngr, xmlSecKeyDataStoreId id) {
+    xmlSecKeyDataStorePtr tmp;
+    xmlSecSize pos, size;
+
+    xmlSecAssert2(mngr != NULL, NULL);
+    xmlSecAssert2(id != xmlSecKeyDataStoreIdUnknown, NULL);
+
+    size = xmlSecPtrListGetSize(&(mngr->storesList));
+    for(pos = 0; pos < size; ++pos) {
+        tmp = (xmlSecKeyDataStorePtr)xmlSecPtrListGetItem(&(mngr->storesList), pos);
+        if((tmp != NULL) && (tmp->id == id)) {
+            return(tmp);
+        }
+    }
+
+    return(NULL);
+}
+
+/******************************************************************************
+ *
+ * xmlSecKeyStore functions
+ *
+ *****************************************************************************/
+/**
+ * @brief Creates a new keys store of the specified klass.
+ * @details Creates new store of the specified klass @p id. Caller is responsible
+ * for freeing the returned store by calling #xmlSecKeyStoreDestroy function.
+ * @param id the key store klass.
+ *
+ * @return the pointer to newly allocated keys store or NULL if an error occurs.
+ */
+xmlSecKeyStorePtr
+xmlSecKeyStoreCreate(xmlSecKeyStoreId id) {
+    xmlSecKeyStorePtr store;
+    int ret;
+
+    xmlSecAssert2(id != NULL, NULL);
+    xmlSecAssert2(id->klassSize >= sizeof(xmlSecKeyStoreKlass), NULL);
+    xmlSecAssert2(id->objSize >= sizeof(xmlSecKeyStore), NULL);
+    xmlSecAssert2(id->name != NULL, NULL);
+
+    /* Allocate a new xmlSecKeyStore and fill the fields. */
+    store = (xmlSecKeyStorePtr)xmlMalloc(id->objSize);
+    if(store == NULL) {
+        xmlSecMallocError(id->objSize,
+                          xmlSecKeyStoreKlassGetName(id));
+        return(NULL);
+    }
+    memset(store, 0, id->objSize);
+    store->id = id;
+
+    if(id->initialize != NULL) {
+        ret = (id->initialize)(store);
+        if(ret < 0) {
+            xmlSecInternalError("id->initialize",
+                                xmlSecKeyStoreKlassGetName(id));
+            xmlSecKeyStoreDestroy(store);
+            return(NULL);
+        }
+    }
+
+    return(store);
+}
+
+/**
+ * @brief Destroys a keys store.
+ * @details Destroys the store created with #xmlSecKeyStoreCreate function.
+ * @param store the pointer to keys store.
+ */
+void
+xmlSecKeyStoreDestroy(xmlSecKeyStorePtr store) {
+    xmlSecAssert(xmlSecKeyStoreIsValid(store));
+    xmlSecAssert(store->id->objSize > 0);
+
+    if(store->id->finalize != NULL) {
+        (store->id->finalize)(store);
+    }
+    xmlSecMemCleanse(store, store->id->objSize);
+    xmlFree(store);
+}
+
+/**
+ * @brief Looks up a key in the store by name.
+ * @details Looks up key in the store. The caller is responsible for destroying
+ * the returned key using #xmlSecKeyDestroy method.
+ * @param store the pointer to keys store.
+ * @param name the desired key name.
+ * @param keyInfoCtx the pointer to &lt;dsig:KeyInfo/&gt; node processing context.
+ *
+ * @return the pointer to a key or NULL if key is not found or an error occurs.
+ */
+xmlSecKeyPtr
+xmlSecKeyStoreFindKey(xmlSecKeyStorePtr store, const xmlChar* name, xmlSecKeyInfoCtxPtr keyInfoCtx) {
+    xmlSecAssert2(xmlSecKeyStoreIsValid(store), NULL);
+    xmlSecAssert2(keyInfoCtx != NULL, NULL);
+
+    if(store->id->findKey == NULL) {
+        return(NULL);
+    }
+    return(store->id->findKey(store, name, keyInfoCtx));
+}
+
+/**
+ * @brief Looks up a key by X.509 data in the store.
+ * @details Looks up key in the store. The caller is responsible for destroying
+ * the returned key using #xmlSecKeyDestroy method.
+ * @param store the pointer to keys store.
+ * @param x509Data the X509 data to use for search.
+ * @param keyInfoCtx the pointer to &lt;dsig:KeyInfo/&gt; node processing context.
+ *
+ * @return the pointer to a key or NULL if key is not found or an error occurs.
+ */
+xmlSecKeyPtr
+xmlSecKeyStoreFindKeyFromX509Data(xmlSecKeyStorePtr store, xmlSecKeyX509DataValuePtr x509Data, xmlSecKeyInfoCtxPtr keyInfoCtx) {
+    xmlSecAssert2(xmlSecKeyStoreIsValid(store), NULL);
+    xmlSecAssert2(x509Data != NULL, NULL);
+    xmlSecAssert2(keyInfoCtx != NULL, NULL);
+
+    if(store->id->findKeyFromX509Data == NULL) {
+        return(NULL);
+    }
+    return(store->id->findKeyFromX509Data(store, x509Data, keyInfoCtx));
+}
+
+/******************************************************************************
+ *
+ * Simple Keys Store
+ *
+ * xmlSecKeyStore + xmlSecPtrList (keys list)
+ *
+ *****************************************************************************/
+XMLSEC_KEY_STORE_DECLARE(SimpleKeysStore, xmlSecPtrList)
+#define xmlSecSimpleKeysStoreSize XMLSEC_KEY_STORE_SIZE(SimpleKeysStore)
+
+static int                      xmlSecSimpleKeysStoreInitialize (xmlSecKeyStorePtr store);
+static void                     xmlSecSimpleKeysStoreFinalize   (xmlSecKeyStorePtr store);
+static xmlSecKeyPtr             xmlSecSimpleKeysStoreFindKey    (xmlSecKeyStorePtr store,
+                                                                 const xmlChar* name,
+                                                                 xmlSecKeyInfoCtxPtr keyInfoCtx);
+
+static xmlSecKeyStoreKlass xmlSecSimpleKeysStoreKlass = {
+    sizeof(xmlSecKeyStoreKlass),
+    xmlSecSimpleKeysStoreSize,
+
+    /* data */
+    BAD_CAST "simple-keys-store",               /* const xmlChar* name; */
+
+    /* constructors/destructor */
+    xmlSecSimpleKeysStoreInitialize,            /* xmlSecKeyStoreInitializeMethod initialize; */
+    xmlSecSimpleKeysStoreFinalize,              /* xmlSecKeyStoreFinalizeMethod finalize; */
+    xmlSecSimpleKeysStoreFindKey,               /* xmlSecKeyStoreFindKeyMethod findKey; */
+    NULL,                                       /* xmlSecKeyStoreFindKeyFromX509DataMethod findKeyFromX509Data; */
+
+    /* reserved for the future */
+    NULL,                                       /* void* reserved0; */
+};
+
+/**
+ * @brief The simple list based keys store klass.
+ *
+ * @return simple list based keys store klass.
+ */
+xmlSecKeyStoreId
+xmlSecSimpleKeysStoreGetKlass(void) {
+    return(&xmlSecSimpleKeysStoreKlass);
+}
+
+/**
+ * @brief Adds @p key to the @p store.
+ * @details The function adopts the given key into the simple keys store.
+ * The key becomes owned by the store and should not be freed by the caller.
+ * Do not add the same key to the store more than once.
+ * @param store the pointer to simple keys store.
+ * @param key the pointer to key.
+ *
+ * @return 0 on success or a negative value if an error occurs.
+ */
+int
+xmlSecSimpleKeysStoreAdoptKey(xmlSecKeyStorePtr store, xmlSecKeyPtr key) {
+    xmlSecPtrListPtr list;
+    int ret;
+
+    xmlSecAssert2(xmlSecKeyStoreCheckId(store, xmlSecSimpleKeysStoreId), -1);
+    xmlSecAssert2(key != NULL, -1);
+    xmlSecAssert2(xmlSecKeyIsValid(key), -1);
+
+    list = xmlSecSimpleKeysStoreGetCtx(store);
+    xmlSecAssert2(xmlSecPtrListCheckId(list, xmlSecKeyPtrListId), -1);
+
+    ret = xmlSecPtrListAdd(list, key);
+    if(ret < 0) {
+        xmlSecInternalError("xmlSecPtrListAdd",
+                            xmlSecKeyStoreGetName(store));
+        return(-1);
+    }
+
+    return(0);
+}
+
+/**
+ * @brief Reads keys from an XML file.
+ * @details Reads keys from an XML file. On failure, the keys that were successfully
+ * parsed and adopted before the failing element stay in the store (there is no
+ * rollback); see #xmlSecSimpleKeysStoreLoad_ex for the full semantics.
+ * @param store the pointer to simple keys store.
+ * @param uri the filename.
+ * @param keysMngr the pointer to associated keys manager; currently not used,
+ * kept for backward compatibility only.
+ *
+ * @return 0 on success or a negative value if an error occurs.
+ */
+int
+xmlSecSimpleKeysStoreLoad(xmlSecKeyStorePtr store, const char *uri,
+                          xmlSecKeysMngrPtr keysMngr) {
+    xmlSecAssert2(xmlSecKeyStoreCheckId(store, xmlSecSimpleKeysStoreId), -1);
+
+    return(xmlSecSimpleKeysStoreLoad_ex(store, uri, keysMngr,
+        xmlSecSimpleKeysStoreAdoptKey));
+}
+
+/* Adds all registered key data klasses to the enabled list of @p keyInfoCtx. Note that
+ * this deliberately includes the klasses that are registered as disabled by default
+ * (e.g. <dsig:KeyValue/>: see xmlSecKeyDataIdsRegisterDisabled() and the security note
+ * in keysdata.c): the keys file is a trusted, application-owned input, and everything
+ * the store can hold must round-trip through Save()/Load(), including the placeholder
+ * nodes written by xmlSecSimpleKeysStoreSave(). The registered-disabled state only
+ * governs the processing of untrusted <dsig:KeyInfo/> nodes from other applications'
+ * documents (the global enabled list used when keyInfoCtx->enabledKeyData is empty). */
+static int
+xmlSecSimpleKeysStoreEnableAllKeyData(xmlSecKeyInfoCtxPtr keyInfoCtx) {
+    xmlSecPtrListPtr list;
+    xmlSecSize ii, size;
+    xmlSecKeyDataId dataId;
+    int ret;
+
+    xmlSecAssert2(keyInfoCtx != NULL, -1);
+
+    list = xmlSecKeyDataIdsGet();
+    xmlSecAssert2(list != NULL, -1);
+
+    size = xmlSecPtrListGetSize(list);
+    for(ii = 0; ii < size; ++ii) {
+        dataId = (xmlSecKeyDataId)xmlSecPtrListGetItem(list, ii);
+        xmlSecAssert2(dataId != xmlSecKeyDataIdUnknown, -1);
+
+        ret = xmlSecPtrListAdd(&(keyInfoCtx->enabledKeyData), (const xmlSecPtr)dataId);
+        if(ret < 0) {
+            xmlSecInternalError("xmlSecPtrListAdd", NULL);
+            return(-1);
+        }
+    }
+
+    /* done */
+    return(0);
+}
+
+/**
+ * @brief Reads keys from an XML file using a custom adopt callback.
+ * @details Reads keys from an XML file. The X509 certificates and other key information are
+ * extracted and added to the keys store using the provided adopt callback. The certificates
+ * are not verified.
+ *
+ * On failure, the keys that were successfully parsed and adopted before the failing
+ * element stay adopted in the store (there is no rollback). Also, a &lt;dsig:KeyInfo/&gt;
+ * element whose key data is not recognized or not currently compiled in is silently
+ * skipped without an error, so that the same keys file can be shared between builds
+ * with different features enabled.
+ * @param store the pointer to the keys store.
+ * @param uri the filename.
+ * @param keysMngr the pointer to associated keys manager; currently not used
+ * by the default implementation, kept for backward compatibility only.
+ * @param adoptKeyFunc the callback to add the key to the keys store.
+ *
+ * @return 0 on success or a negative value if an error occurs.
+ */
+int
+xmlSecSimpleKeysStoreLoad_ex(
+    xmlSecKeyStorePtr store,
+    const char *uri,
+    xmlSecKeysMngrPtr keysMngr,
+    xmlSecSimpleKeysStoreAdoptKeyFunc adoptKeyFunc
+) {
+    xmlDocPtr doc;
+    xmlNodePtr root;
+    xmlNodePtr cur;
+    xmlSecKeyPtr key;
+    xmlSecKeyInfoCtx keyInfoCtx;
+    int ret;
+
+    /* don't check store ID here because it might not be simple store ID;
+     * we will check for the correct store ID in the adoptKeyFunc instead */
+    xmlSecAssert2(store != NULL, -1);
+    xmlSecAssert2(uri != NULL, -1);
+    xmlSecAssert2(keysMngr != NULL, -1);
+    xmlSecAssert2(adoptKeyFunc != NULL, -1);
+
+    doc = xmlReadFile(uri, NULL, xmlSecParserGetDefaultOptions());
+    if(doc == NULL) {
+        xmlSecXmlError2("xmlReadFile", xmlSecKeyStoreGetName(store),
+                        "uri=%s", xmlSecErrorsSafeString(uri));
+        return(-1);
+    }
+
+    root = xmlDocGetRootElement(doc);
+    if((root == NULL) || (!xmlSecCheckNodeName(root, BAD_CAST "Keys", xmlSecNs))) {
+        xmlSecInvalidNodeError(root, BAD_CAST "Keys", xmlSecKeyStoreGetName(store));
+        xmlFreeDoc(doc);
+        return(-1);
+    }
+
+    cur = xmlSecGetNextElementNode(root->children);
+    while((cur != NULL) && xmlSecCheckNodeName(cur, xmlSecNodeKeyInfo, xmlSecDSigNs)) {
+        key = xmlSecKeyCreate();
+        if(key == NULL) {
+            xmlSecInternalError("xmlSecKeyCreate", xmlSecKeyStoreGetName(store));
+            xmlFreeDoc(doc);
+            return(-1);
+        }
+
+        /* do NOT pass keysMngr to key info context, as the keys should be read from URI directly
+         * and not be searched for in the keys manager */
+        ret = xmlSecKeyInfoCtxInitialize(&keyInfoCtx, NULL);
+        if(ret < 0) {
+            xmlSecInternalError("xmlSecKeyInfoCtxInitialize", xmlSecKeyStoreGetName(store));
+            xmlSecKeyDestroy(key);
+            xmlFreeDoc(doc);
+            return(-1);
+        }
+
+        keyInfoCtx.mode           = xmlSecKeyInfoModeRead;
+        /* the application trusts its own key file; X.509 certificates
+         * are not verified at load time */
+        keyInfoCtx.flags          = XMLSEC_KEYINFO_FLAGS_DONT_STOP_ON_KEY_FOUND |
+                                    XMLSEC_KEYINFO_FLAGS_X509DATA_DONT_VERIFY_CERTS;
+        keyInfoCtx.keyReq.keyId   = xmlSecKeyDataIdUnknown;
+        keyInfoCtx.keyReq.keyType = xmlSecKeyDataTypeAny;
+        keyInfoCtx.keyReq.keyUsage = xmlSecKeyUsageAny;
+
+        /* enable all keydata for store */
+        ret = xmlSecSimpleKeysStoreEnableAllKeyData(&keyInfoCtx);
+        if(ret < 0) {
+            xmlSecInternalError("xmlSecSimpleKeysStoreEnableAllKeyData", xmlSecKeyStoreGetName(store));
+            xmlSecKeyInfoCtxFinalize(&keyInfoCtx);
+            xmlSecKeyDestroy(key);
+            xmlFreeDoc(doc);
+            return(-1);
+        }
+
+        ret = xmlSecKeyInfoNodeRead(cur, key, &keyInfoCtx);
+        if(ret < 0) {
+            xmlSecInternalError("xmlSecKeyInfoNodeRead", xmlSecKeyStoreGetName(store));
+            xmlSecKeyInfoCtxFinalize(&keyInfoCtx);
+            xmlSecKeyDestroy(key);
+            xmlFreeDoc(doc);
+            return(-1);
+        }
+        xmlSecKeyInfoCtxFinalize(&keyInfoCtx);
+
+        if(xmlSecKeyIsValid(key)) {
+            ret = adoptKeyFunc(store, key);
+            if(ret < 0) {
+                xmlSecInternalError("adoptKeyFunc", xmlSecKeyStoreGetName(store));
+                xmlSecKeyDestroy(key);
+                xmlFreeDoc(doc);
+                return(-1);
+            }
+        } else {
+            /* we have an unknown key in our file, just ignore it and don't print an error */
+            xmlSecKeyDestroy(key);
+        }
+        cur = xmlSecGetNextElementNode(cur->next);
+    }
+
+    if(cur != NULL) {
+        xmlSecUnexpectedNodeError(cur, xmlSecKeyStoreGetName(store));
+        xmlFreeDoc(doc);
+        return(-1);
+    }
+
+    xmlFreeDoc(doc);
+    return(0);
+}
+
+/* Checks whether @p name is NULL or contains only whitespace: such a name cannot be
+ * reloaded because the <dsig:KeyName/> reader (xmlSecKeyDataNameXmlRead() in keyinfo.c)
+ * trims the node content and rejects content that is empty after trimming. */
+static int
+xmlSecSimpleKeysStoreNameIsBlank(const xmlChar* name) {
+    if(name == NULL) {
+        return(1);
+    }
+    while(*name != '\0') {
+        if(xmlIsBlank_ch((*name)) == 0) {
+            return(0);
+        }
+        ++name;
+    }
+    return(1);
+}
+
+/**
+ * @brief Writes keys from @p store to an XML file.
+ * @details Writes the keys from the store to an XML file. Note that when @p type
+ * includes #xmlSecKeyDataTypePrivate, the backends may write unprotected private
+ * key material to the output file; the file is created with the default process
+ * permissions and the private key material is not protected in any way, so the
+ * caller is responsible for securing the resulting file.
+ * @param store the pointer to simple keys store.
+ * @param filename the filename.
+ * @param type the type of the keys to save (a bitmask of xmlSecKeyDataType values):
+ * a key data klass emits its content only when its key type is selected by @p type;
+ * a klass writes private key material only when @p type includes
+ * #xmlSecKeyDataTypePrivate and skips writing entirely when @p type does not include
+ * #xmlSecKeyDataTypePublic.
+ *
+ * @return 0 on success or a negative value if an error occurs.
+ */
+int
+xmlSecSimpleKeysStoreSave(xmlSecKeyStorePtr store, const char *filename, xmlSecKeyDataType type) {
+    xmlSecKeyInfoCtx keyInfoCtx;
+    xmlSecPtrListPtr list;
+    xmlSecKeyPtr key;
+    const xmlChar* name;
+    xmlSecSize ii, keysSize;
+    xmlDocPtr doc;
+    xmlNodePtr cur;
+    xmlSecKeyDataPtr data;
+    xmlSecPtrListPtr idsList;
+    xmlSecKeyDataId dataId;
+    xmlSecSize idsSize, jj;
+    int ret;
+
+    xmlSecAssert2(xmlSecKeyStoreCheckId(store, xmlSecSimpleKeysStoreId), -1);
+    xmlSecAssert2(filename != NULL, -1);
+
+    list = xmlSecSimpleKeysStoreGetCtx(store);
+    xmlSecAssert2(xmlSecPtrListCheckId(list, xmlSecKeyPtrListId), -1);
+
+    idsList = xmlSecKeyDataIdsGet();
+    xmlSecAssert2(idsList != NULL, -1);
+
+    /* create doc */
+    doc = xmlSecCreateTree(BAD_CAST "Keys", xmlSecNs);
+    if(doc == NULL) {
+        xmlSecInternalError("xmlSecCreateTree", xmlSecKeyStoreGetName(store));
+        return(-1);
+    }
+
+    keysSize = xmlSecPtrListGetSize(list);
+    idsSize = xmlSecPtrListGetSize(idsList);
+    for(ii = 0; ii < keysSize; ++ii) {
+        key = (xmlSecKeyPtr)xmlSecPtrListGetItem(list, ii);
+        if(key == NULL) {
+            xmlSecInvalidDataError("NULL key in the keys store", xmlSecKeyStoreGetName(store));
+            xmlFreeDoc(doc);
+            return(-1);
+        }
+
+        cur = xmlSecAddChild(xmlDocGetRootElement(doc), xmlSecNodeKeyInfo, xmlSecDSigNs);
+        if(cur == NULL) {
+            xmlSecInternalError2("xmlSecAddChild", xmlSecKeyStoreGetName(store),
+                "node=%s", xmlSecErrorsSafeString(xmlSecNodeKeyInfo));
+            xmlFreeDoc(doc);
+            return(-1);
+        }
+
+        /* special data key name: emit <dsig:KeyName/> only for a non-blank name; an empty
+         * or whitespace-only name would be rejected when the keys file is loaded back
+         * (see xmlSecSimpleKeysStoreNameIsBlank()), making the whole file unloadable */
+        name = xmlSecKeyGetName(key);
+        if(!xmlSecSimpleKeysStoreNameIsBlank(name)) {
+            if(xmlSecAddChild(cur, xmlSecNodeKeyName, xmlSecDSigNs) == NULL) {
+                xmlSecInternalError2("xmlSecAddChild", xmlSecKeyStoreGetName(store),
+                    "node=%s", xmlSecErrorsSafeString(xmlSecNodeKeyName));
+                xmlFreeDoc(doc);
+                return(-1);
+            }
+        }
+
+        /* create nodes for other keys data */
+        for(jj = 0; jj < idsSize; ++jj) {
+            dataId = (xmlSecKeyDataId)xmlSecPtrListGetItem(idsList, jj);
+            if(dataId == xmlSecKeyDataIdUnknown) {
+                xmlSecInvalidDataError("unknown key data klass in the keys data ids list",
+                    xmlSecKeyStoreGetName(store));
+                xmlFreeDoc(doc);
+                return(-1);
+            }
+
+            if((dataId->dataNodeName == NULL) || (dataId->xmlWrite == NULL)) {
+                continue;
+            }
+
+            data = xmlSecKeyGetData(key, dataId);
+            if(data == NULL) {
+                continue;
+            }
+
+            if(xmlSecAddChild(cur, dataId->dataNodeName, dataId->dataNodeNs) == NULL) {
+                xmlSecInternalError2("xmlSecAddChild", xmlSecKeyStoreGetName(store),
+                    "node=%s", xmlSecErrorsSafeString(dataId->dataNodeName));
+                xmlFreeDoc(doc);
+                return(-1);
+            }
+        }
+
+        ret = xmlSecKeyInfoCtxInitialize(&keyInfoCtx, NULL);
+        if(ret < 0) {
+            xmlSecInternalError("xmlSecKeyInfoCtxInitialize", xmlSecKeyStoreGetName(store));
+            xmlFreeDoc(doc);
+            return(-1);
+        }
+
+        keyInfoCtx.mode                 = xmlSecKeyInfoModeWrite;
+        keyInfoCtx.keyReq.keyId         = xmlSecKeyDataIdUnknown;
+        keyInfoCtx.keyReq.keyType       = type;
+        keyInfoCtx.keyReq.keyUsage      = xmlSecKeyUsageAny;
+
+        /* enable all keydata for store */
+        ret = xmlSecSimpleKeysStoreEnableAllKeyData(&keyInfoCtx);
+        if(ret < 0) {
+            xmlSecInternalError("xmlSecSimpleKeysStoreEnableAllKeyData", xmlSecKeyStoreGetName(store));
+            xmlSecKeyInfoCtxFinalize(&keyInfoCtx);
+            xmlFreeDoc(doc);
+            return(-1);
+        }
+
+        /* finally write key in the node */
+        ret = xmlSecKeyInfoNodeWrite(cur, key, &keyInfoCtx);
+        if(ret < 0) {
+            xmlSecInternalError("xmlSecKeyInfoNodeWrite", xmlSecKeyStoreGetName(store));
+            xmlSecKeyInfoCtxFinalize(&keyInfoCtx);
+            xmlFreeDoc(doc);
+            return(-1);
+        }
+        xmlSecKeyInfoCtxFinalize(&keyInfoCtx);
+    }
+
+    /* now write result */
+    ret = xmlSaveFormatFile(filename, doc, 1);
+    if(ret < 0) {
+        xmlSecXmlError2("xmlSaveFormatFile", xmlSecKeyStoreGetName(store),
+            "filename=%s", xmlSecErrorsSafeString(filename));
+        xmlFreeDoc(doc);
+        return(-1);
+    }
+
+    xmlFreeDoc(doc);
+    return(0);
+}
+
+/**
+ * @brief Gets list of keys from simple keys store.
+ * @param store the pointer to simple keys store.
+ *
+ * @return pointer to the list of keys stored in the keys store or NULL
+ * if an error occurs.
+ */
+xmlSecPtrListPtr
+xmlSecSimpleKeysStoreGetKeys(xmlSecKeyStorePtr store) {
+    xmlSecPtrListPtr list;
+
+    xmlSecAssert2(xmlSecKeyStoreCheckId(store, xmlSecSimpleKeysStoreId), NULL);
+
+    list = xmlSecSimpleKeysStoreGetCtx(store);
+    xmlSecAssert2(xmlSecPtrListCheckId(list, xmlSecKeyPtrListId), NULL);
+
+    return(list);
+}
+
+static int
+xmlSecSimpleKeysStoreInitialize(xmlSecKeyStorePtr store) {
+    xmlSecPtrListPtr list;
+    int ret;
+
+    xmlSecAssert2(xmlSecKeyStoreCheckId(store, xmlSecSimpleKeysStoreId), -1);
+
+    list = xmlSecSimpleKeysStoreGetCtx(store);
+    xmlSecAssert2(list != NULL, -1);
+
+    ret = xmlSecPtrListInitialize(list, xmlSecKeyPtrListId);
+    if(ret < 0) {
+        xmlSecInternalError("xmlSecPtrListInitialize(xmlSecKeyPtrListId)",
+                            xmlSecKeyStoreGetName(store));
+        return(-1);
+    }
+
+    return(0);
+}
+
+static void
+xmlSecSimpleKeysStoreFinalize(xmlSecKeyStorePtr store) {
+    xmlSecPtrListPtr list;
+
+    xmlSecAssert(xmlSecKeyStoreCheckId(store, xmlSecSimpleKeysStoreId));
+
+    list = xmlSecSimpleKeysStoreGetCtx(store);
+    xmlSecAssert(list != NULL);
+
+    xmlSecPtrListFinalize(list);
+}
+
+static xmlSecKeyPtr
+xmlSecSimpleKeysStoreFindKey(xmlSecKeyStorePtr store, const xmlChar* name, xmlSecKeyInfoCtxPtr keyInfoCtx) {
+    xmlSecPtrListPtr list;
+    xmlSecKeyPtr key;
+    xmlSecSize pos, size;
+    int match;
+
+    xmlSecAssert2(xmlSecKeyStoreCheckId(store, xmlSecSimpleKeysStoreId), NULL);
+    xmlSecAssert2(keyInfoCtx != NULL, NULL);
+
+    list = xmlSecSimpleKeysStoreGetCtx(store);
+    xmlSecAssert2(xmlSecPtrListCheckId(list, xmlSecKeyPtrListId), NULL);
+
+    size = xmlSecPtrListGetSize(list);
+    for(pos = 0; pos < size; ++pos) {
+        key = (xmlSecKeyPtr)xmlSecPtrListGetItem(list, pos);
+        if(key == NULL) {
+            continue;
+        }
+        match = xmlSecKeyMatch(key, name, &(keyInfoCtx->keyReq));
+        if(match < 0) {
+            xmlSecInternalError("xmlSecKeyMatch", xmlSecKeyStoreGetName(store));
+            return(NULL);
+        }
+        if(match == 1) {
+            xmlSecKeyPtr res;
+
+            res = xmlSecKeyDuplicate(key);
+            if(res == NULL) {
+                xmlSecInternalError("xmlSecKeyDuplicate", xmlSecKeyStoreGetName(store));
+                return(NULL);
+            }
+            return(res);
+        }
+    }
+    return(NULL);
+}

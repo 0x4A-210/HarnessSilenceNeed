@@ -1,0 +1,1082 @@
+diff --git a/CHANGELOG.md b/CHANGELOG.md
+index 1fb4f29679f5d58503e09525e182e6f81be20d0a..671578c4886fe0655edcc9dffc7ea28b94b77ea4 100644
+--- a/CHANGELOG.md
++++ b/CHANGELOG.md
+@@ -5,6 +5,10 @@ Template:
+ Next
+ ---------------------
+ 
++- BREAKING: [Preallocate definite arrays and maps in `cbor_load` only as far as the input can hold their items](https://github.com/PJK/libcbor/pull/469) ([#418](https://github.com/PJK/libcbor/issues/418), based on [#456](https://github.com/PJK/libcbor/pull/456) by [nabbi](https://github.com/nabbi))
++  - Headers can declare up to 2^64 − 1 items, which `cbor_load` used to preallocate before reading any, so 5 bytes of input could request gigabytes. Declarations above `CBOR_MAX_UNCHECKED_DECLARED_SIZE` (new CMake option, 16 by default) are now preallocated only as far as the rest of the input can hold their items, and grow if more arrive. Valid input is preallocated as before
++  - Inputs declaring more items than can be allocated now fail with the error found further on, usually `CBOR_ERR_NOTENOUGHDATA`, and its position, instead of `CBOR_ERR_MEMERROR` or an out-of-memory kill. Clients that read more data on `CBOR_ERR_NOTENOUGHDATA` will keep reading on such inputs and need their own input size limit
++  - Removed the test-only `SANE_MALLOC` CMake option; the tests it enabled no longer depend on how `malloc` handles huge requests
+ - Make `_cbor_builder_append` and `_cbor_decref_free` iterative so `cbor_load` and `cbor_decref` run in constant native stack space regardless of nesting depth (reported by [PwnToday](https://github.com/PwnToday) in [#464](https://github.com/PJK/libcbor/issues/464))
+   - Previously, completing deeply nested definite arrays, definite maps, or tags up to `CBOR_MAX_STACK_SIZE` (`2048`) recursed on the call stack in `_cbor_builder_append`, and deallocating deep item trees recursed in `_cbor_decref_free`, overflowing constrained thread stacks or unoptimized/ASan stacks
+ - Add `CBOR_TAG_*` macro constants in `cbor/tags.h` for the 15 tag numbers defined in RFC 8949 Section 3.4, Table 5 ([#166](https://github.com/PJK/libcbor/issues/166))
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index d37eee922950898af4375d39d720e7da02ad33ba..b03ea51f0a842603744484d121b4a507afc1e642 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -25,6 +25,9 @@ set(CBOR_BUFFER_GROWTH
+ set(CBOR_MAX_STACK_SIZE
+   "2048"
+   CACHE STRING "maximum size for decoding context stack")
++set(CBOR_MAX_UNCHECKED_DECLARED_SIZE
++  "16"
++  CACHE STRING "Largest array or map size that cbor_load preallocates without checking the input")
+ 
+ option(WITH_TESTS "[TEST] Build unit tests (requires CMocka and a C++ compiler)" OFF)
+ 
+@@ -39,12 +42,6 @@ option(HUGE_FUZZ
+   "[TEST] Run the fuzz test against 8GB of data instead of the default \
+ smaller corpus. Do not use with memory instrumentation." OFF)
+ 
+-option(SANE_MALLOC
+-  "[TEST] Enable tests that assert cbor_load returns CBOR_ERR_MEMERROR for \
+-crafted inputs that declare enormous collections. Only enable on platforms \
+-where malloc refuses unreasonably large requests (i.e. NOT Linux with \
+-overcommit). Has no effect on the library itself." OFF)
+-
+ option(PRINT_FUZZ "[TEST] Print each input processed by the fuzz test to stdout." OFF)
+ 
+ option(SANITIZE "Enable ASan & a few compatible sanitizers in Debug mode" ON)
+diff --git a/doc/source/api/decoding.rst b/doc/source/api/decoding.rst
+index 3689527001293375dc5f89f8c6ec99318cb16723..cfb9afd142fe419ae7cb205272adb980bc8cc36b 100644
+--- a/doc/source/api/decoding.rst
++++ b/doc/source/api/decoding.rst
+@@ -144,25 +144,22 @@ suites does not always make this distinction. Test cases that expect a
+ decoder to *fail* on well-formed but invalid input are not applicable to
+ libcbor's decoders as designed.
+ 
+-.. warning::
+-
+-   ``cbor_load`` allocates memory sized by lengths declared in the CBOR header
+-   before reading the corresponding data:
+-
+-   - **Definite-length arrays and maps** — storage for the declared element count.
+-   - **Definite-length strings and bytestrings** — a buffer for the declared byte length.
++.. note::
+ 
+-   All of these lengths are encoded as a 64-bit integer, so ``cbor_load`` may
+-   attempt an allocation of up to 2\ :sup:`64`\−1 bytes before any payload data
+-   is read. ``malloc`` will normally refuse such a request and ``cbor_load``
+-   will return ``CBOR_ERR_MEMERROR``, but on platforms with memory overcommit
+-   (Linux by default) the allocation may silently appear to succeed.
++   Lengths declared in CBOR headers can be up to 2\ :sup:`64`\−1, but
++   ``cbor_load`` only allocates what the input can back. Strings are allocated
++   once all of their bytes are present. Definite arrays and maps declaring more
++   than ``CBOR_MAX_UNCHECKED_DECLARED_SIZE`` items (16 by default, see
++   :doc:`/getting_started`) are preallocated only for as many items as the rest
++   of the input can hold, and grow if more arrive.
+ 
+-   Mitigations:
++   Memory use is therefore proportional to the input size, at a few dozen bytes
++   per decoded item on 64-bit platforms. To bound it:
+ 
+-   - Install a capping allocator via :func:`cbor_set_allocs` to bound total
+-     memory consumption (see ``examples/capped_alloc.c`` for a self-contained
+-     example).
++   - Limit the size of its input.
++   - For an absolute limit, install a capping allocator via
++     :func:`cbor_set_allocs` (see ``examples/capped_alloc.c`` for a
++     self-contained example).
+    - Use the streaming decoder (:doc:`streaming_decoding`), which gives the
+      application full control over memory allocation for each decoded item.
+ 
+diff --git a/doc/source/api/item_reference_counting.rst b/doc/source/api/item_reference_counting.rst
+index 6ef64ceeb54f874a7349b3da84d8531557a2f808..7064187239a2cac9060c94b44d8ad15af7d3f5b8 100644
+--- a/doc/source/api/item_reference_counting.rst
++++ b/doc/source/api/item_reference_counting.rst
+@@ -14,11 +14,11 @@ memory limits when parsing untrusted data.
+ 
+ .. note::
+ 
+-   A capping allocator is the recommended way to bound memory consumption in ``cbor_load``. Because
+-   definite-length arrays and maps pre-allocate storage for the declared number of elements, a crafted
+-   input can trigger a very large allocation before any element data is read. A ``malloc`` wrapper that
+-   returns ``NULL`` above a chosen threshold causes ``cbor_load`` to return ``CBOR_ERR_MEMERROR`` cleanly
+-   rather than attempting the allocation. See :doc:`/getting_started` for a complete example.
++   A capping allocator puts an absolute limit on the memory ``cbor_load`` uses. Without one,
++   ``cbor_load`` uses memory proportional to the size of its input (see :doc:`decoding`), so limiting the
++   input size also bounds it. A ``malloc`` wrapper that returns ``NULL`` above a chosen threshold causes
++   ``cbor_load`` to return ``CBOR_ERR_MEMERROR`` cleanly once the threshold is reached. See
++   :doc:`/getting_started` for a complete example.
+ 
+ .. code-block:: c
+ 
+diff --git a/doc/source/getting_started.rst b/doc/source/getting_started.rst
+index c0ff0097f59bc2e08224ba5091b85e41e7996a0b..6b966632624f28ca7fc47678d17451204fd385ee 100644
+--- a/doc/source/getting_started.rst
++++ b/doc/source/getting_started.rst
+@@ -94,10 +94,6 @@ The following options are **test-only**: they only affect test behaviour and hav
+      - Run the :doc:`fuzz test </tests>` against 8 GB of data instead of the default smaller corpus. Slow; only useful for release validation.
+      - ``OFF``
+      - ``ON``, ``OFF``
+-   * - ``SANE_MALLOC``
+-     - Enable tests that assert ``cbor_load`` returns ``CBOR_ERR_MEMERROR`` for crafted inputs that declare enormous collections. These tests only pass on platforms where ``malloc`` refuses unreasonably large requests. Disable on Linux with memory overcommit enabled, where ``malloc`` succeeds for requests it cannot actually fulfil.
+-     - ``OFF``
+-     - ``ON``, ``OFF``
+    * - ``PRINT_FUZZ``
+      - Print each input processed by the fuzz test to stdout. Only useful for fuzz test debugging.
+      - ``OFF``
+@@ -125,6 +121,10 @@ The following configuration options will also be defined as macros [#]_ in ``<cb
+      - Maximum container and tag nesting depth accepted by :func:`cbor_load`
+      - ``2048``
+      - Positive integers
++   * - ``CBOR_MAX_UNCHECKED_DECLARED_SIZE``
++     - Largest array or map size that ``cbor_load`` preallocates without checking the input
++     - ``16``
++     - Integers >= 0
+ 
+ 
+ .. [#] ``ON`` & ``OFF`` will be translated to ``1`` and ``0`` using `cmakedefine <https://cmake.org/cmake/help/v3.2/command/configure_file.html?highlight=cmakedefine>`_.
+diff --git a/examples/capped_alloc.c b/examples/capped_alloc.c
+index 80da7ad30214ba6121cea8ad4eae82b230d269c3..b0783c985bdadd2088dd064542b75503b968c5dd 100644
+--- a/examples/capped_alloc.c
++++ b/examples/capped_alloc.c
+@@ -11,13 +11,10 @@
+  * Illustrates how to use cbor_set_allocs to cap the memory that cbor_load
+  * may consume when parsing untrusted data.
+  *
+- * cbor_load pre-allocates storage for definite-length arrays and maps sized
+- * by the element count declared in the CBOR header. The declared count can
+- * be up to 2^64-1, so cbor_load will attempt to allocate whatever the
+- * header says before reading any element data.
+- *
+- * Installing a capping malloc via cbor_set_allocs causes cbor_load to
+- * return CBOR_ERR_MEMERROR instead of attempting an oversized allocation.
++ * cbor_load uses memory proportional to the size of its input, but decoded
++ * items take several times more memory than their encoding. Installing a
++ * capping malloc via cbor_set_allocs puts an absolute limit on it: cbor_load
++ * returns CBOR_ERR_MEMERROR once the limit is reached.
+  *
+  * Usage: ./capped_alloc [input file]
+  * Example: ./capped_alloc examples/data/nested_array.cbor
+diff --git a/src/cbor.c b/src/cbor.c
+index 276e2cdbf1bcec1f0cf6ff19cede92514a5cc6e3..a79a557a00411b009cfd550b1c395592768eb676 100644
+--- a/src/cbor.c
++++ b/src/cbor.c
+@@ -55,8 +55,12 @@ cbor_item_t* cbor_load(cbor_data source, size_t source_size,
+   struct _cbor_stack stack = _cbor_stack_init();
+ 
+   /* Target for callbacks */
+-  struct _cbor_decoder_context context = (struct _cbor_decoder_context){
+-      .stack = &stack, .creation_failed = false, .syntax_error = false};
++  struct _cbor_decoder_context context =
++      (struct _cbor_decoder_context){.stack = &stack,
++                                     .creation_failed = false,
++                                     .syntax_error = false,
++                                     .source_size = source_size,
++                                     .read = &result->read};
+   struct cbor_decoder_result decode_result;
+   *result =
+       (struct cbor_load_result){.read = 0, .error = {.code = CBOR_ERR_NONE}};
+diff --git a/src/cbor.h b/src/cbor.h
+index efcba1f863c3061fcd032657505ae239ae6d09b3..e45061cf4ae0827c98e69c981d487adae0ee5268 100644
+--- a/src/cbor.h
++++ b/src/cbor.h
+@@ -34,6 +34,10 @@ extern "C" {
+  */
+ 
+ /** Loads data item from a buffer
++ *
++ * Memory use is bounded in proportion to \p source_size: definite arrays and
++ * maps declaring more than `CBOR_MAX_UNCHECKED_DECLARED_SIZE` items are only
++ * preallocated for as many as the rest of the input can hold.
+  *
+  * @param source The buffer
+  * @param source_size
+diff --git a/src/cbor/arrays.c b/src/cbor/arrays.c
+index 7d8da540c9585aa907e2dcff5d94d91971ea39ee..200ee4fff4263cac30bec72748550b455722aa67 100644
+--- a/src/cbor/arrays.c
++++ b/src/cbor/arrays.c
+@@ -6,6 +6,7 @@
+ #include <stdbool.h>
+ 
+ #include "arrays.h"
++#include "internal/array_utils.h"
+ #include "internal/memory_utils.h"
+ 
+ size_t cbor_array_size(const cbor_item_t* item) {
+@@ -87,6 +88,25 @@ bool cbor_array_push(cbor_item_t* array, cbor_item_t* pushee) {
+   return true;
+ }
+ 
++bool _cbor_array_grow_definite(cbor_item_t* array, size_t limit) {
++  CBOR_ASSERT(cbor_isa_array(array));
++  CBOR_ASSERT(cbor_array_is_definite(array));
++  struct _cbor_array_metadata* metadata = &array->metadata.array_metadata;
++  CBOR_ASSERT(metadata->end_ptr == metadata->allocated);
++  size_t new_allocation = _cbor_grown_capacity(metadata->allocated, limit);
++  cbor_item_t** new_data =
++      _cbor_realloc_multiple(array->data, sizeof(cbor_item_t*), new_allocation);
++  if (new_data == NULL) {
++    return false;
++  }
++  for (size_t i = metadata->allocated; i < new_allocation; i++) {
++    new_data[i] = NULL;
++  }
++  array->data = (unsigned char*)new_data;
++  metadata->allocated = new_allocation;
++  return true;
++}
++
+ bool cbor_array_is_definite(const cbor_item_t* item) {
+   CBOR_ASSERT(cbor_isa_array(item));
+   return item->metadata.array_metadata.type == _CBOR_METADATA_DEFINITE;
+diff --git a/src/cbor/common.h b/src/cbor/common.h
+index 2330af6109118665894004442af2af564e56fdea..7c9de1ffbbffa408c7f065a5c53b32a81ccc0e9c 100644
+--- a/src/cbor/common.h
++++ b/src/cbor/common.h
+@@ -111,6 +111,13 @@ extern bool _cbor_enable_assert;
+ #define _CBOR_UNREACHABLE
+ #endif
+ 
++// Keeps a rarely called function out of its callers' hot path
++#ifdef __GNUC__
++#define _CBOR_COLD __attribute__((__noinline__, __cold__))
++#else
++#define _CBOR_COLD
++#endif
++
+ typedef void* (*_cbor_malloc_t)(size_t);
+ typedef void* (*_cbor_realloc_t)(void*, size_t);
+ typedef void (*_cbor_free_t)(void*);
+@@ -142,14 +149,12 @@ CBOR_EXPORT extern _cbor_free_t _cbor_free;
+  * By default, libcbor will use the standard library `malloc`, `realloc`,
+  * and `free`.
+  *
+- * A custom allocator is the intended mechanism for limiting memory
+- * consumption when parsing untrusted CBOR data. Because definite-length
+- * collections pre-allocate storage sized by the declared element count,
+- * a crafted input can request a very large allocation before any element
+- * data is read. A capping `custom_malloc` that returns NULL above a chosen
+- * threshold will cause `cbor_load` to return `CBOR_ERR_MEMERROR` instead of
+- * attempting the allocation. See `examples/capped_alloc.c` for a
+- * self-contained demonstration.
++ * A custom allocator is the mechanism for putting an absolute limit on the
++ * memory consumed when parsing untrusted CBOR data. Without one, `cbor_load`
++ * uses memory proportional to the size of its input. A capping
++ * `custom_malloc` that returns NULL above a chosen threshold will cause
++ * `cbor_load` to return `CBOR_ERR_MEMERROR` once the threshold is reached.
++ * See `examples/capped_alloc.c` for a self-contained demonstration.
+  *
+  * \rst
+  * .. warning::
+diff --git a/src/cbor/configuration.h.in b/src/cbor/configuration.h.in
+index 41f021f27e8e7c59ab4551636af8fcd969cedcad..605835d02c9b5405e6a6de46cc2604754464216d 100644
+--- a/src/cbor/configuration.h.in
++++ b/src/cbor/configuration.h.in
+@@ -12,6 +12,7 @@
+ 
+ #define CBOR_BUFFER_GROWTH ${CBOR_BUFFER_GROWTH}
+ #define CBOR_MAX_STACK_SIZE ${CBOR_MAX_STACK_SIZE}
++#define CBOR_MAX_UNCHECKED_DECLARED_SIZE ${CBOR_MAX_UNCHECKED_DECLARED_SIZE}
+ #cmakedefine01 CBOR_PRETTY_PRINTER
+ 
+ #define CBOR_RESTRICT_SPECIFIER ${CBOR_RESTRICT_SPECIFIER}
+diff --git a/src/cbor/internal/array_utils.h b/src/cbor/internal/array_utils.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..3d9bc7cd39b9cae2b21d535ad7426541ca1fd82f
+--- /dev/null
++++ b/src/cbor/internal/array_utils.h
+@@ -0,0 +1,33 @@
++/*
++ * SPDX-FileCopyrightText: 2014-2026 Pavel Kalvoda <me@pavelkalvoda.com>
++ * SPDX-License-Identifier: MIT
++ */
++
++#ifndef LIBCBOR_ARRAY_UTILS_H
++#define LIBCBOR_ARRAY_UTILS_H
++
++#include "cbor/cbor_export.h"
++#include "cbor/common.h"
++
++#ifdef __cplusplus
++extern "C" {
++#endif
++
++/** Grow the storage of a full definite array
++ *
++ * For the decoder, which preallocates less than the declared size when the
++ * input cannot hold it. Grows by `CBOR_BUFFER_GROWTH`, to at most \p limit
++ * items. New slots are `NULL`. Not exported from the shared library.
++ *
++ * @param array A definite array with no free storage
++ * @param limit Maximum number of items, greater than the current size
++ * @return `false` if the reallocation failed
++ */
++_CBOR_NODISCARD CBOR_NO_EXPORT _CBOR_COLD bool _cbor_array_grow_definite(
++    cbor_item_t* array, size_t limit);
++
++#ifdef __cplusplus
++}
++#endif
++
++#endif  // LIBCBOR_ARRAY_UTILS_H
+diff --git a/src/cbor/internal/builder_callbacks.c b/src/cbor/internal/builder_callbacks.c
+index 058ec524ff8659a6d6cd59ef307e81d87007be24..936ac6fbe6e735a434b0ae88a6d47fdc02a0ceda 100644
+--- a/src/cbor/internal/builder_callbacks.c
++++ b/src/cbor/internal/builder_callbacks.c
+@@ -15,9 +15,28 @@
+ #include "../maps.h"
+ #include "../strings.h"
+ #include "../tags.h"
++#include "array_utils.h"
+ #include "map_utils.h"
+ #include "unicode.h"
+ 
++/**
++ * Number of items to preallocate for a definite array or map declaring \p size
++ * items of at least \p item_bytes bytes each
++ *
++ * Above `CBOR_MAX_UNCHECKED_DECLARED_SIZE`, at most as many as fit in the rest
++ * of the input after one byte for each item the open containers still expect.
++ */
++static size_t _cbor_builder_preallocation(
++    const struct _cbor_decoder_context* ctx, size_t size, size_t item_bytes) {
++  if (size <= CBOR_MAX_UNCHECKED_DECLARED_SIZE || ctx->read == NULL)
++    return size;
++  size_t after_header = ctx->source_size - *ctx->read - 1;
++  size_t pending = _cbor_stack_pending(ctx->stack);
++  size_t claimable =
++      pending < after_header ? (after_header - pending) / item_bytes : 0;
++  return size < claimable ? size : claimable;
++}
++
+ // `_cbor_builder_append` takes ownership of `item`. If adding the item to
+ // parent container fails, `item` will be deallocated to prevent memory leaks.
+ void _cbor_builder_append(cbor_item_t* item,
+@@ -34,9 +53,14 @@ void _cbor_builder_append(cbor_item_t* item,
+           // into this array because if there are extra items, they will cause a
+           // syntax error when decoded.
+           CBOR_ASSERT(ctx->stack->top->subitems > 0);
+-          // This should never happen since the definite array should be
+-          // preallocated for the expected number of items.
+-          if (!cbor_array_push(ctx->stack->top->item, item)) {
++          // Grow arrays preallocated short of their size (see
++          // cbor_builder_array_start_callback)
++          cbor_item_t* array = ctx->stack->top->item;
++          if (!cbor_array_push(array, item) &&
++              !(_cbor_array_grow_definite(
++                    array,
++                    cbor_array_size(array) + ctx->stack->top->subitems) &&
++                cbor_array_push(array, item))) {
+             ctx->creation_failed = true;
+             cbor_decref(&item);
+             return;
+@@ -70,8 +94,14 @@ void _cbor_builder_append(cbor_item_t* item,
+           // key is added
+           CBOR_ASSERT(!ctx->creation_failed);
+         } else {
+-          // Even record, this is a key.
+-          if (!_cbor_map_add_key(ctx->stack->top->item, item)) {
++          // Even record, this is a key. Grow definite maps preallocated short
++          // of their size.
++          cbor_item_t* map = ctx->stack->top->item;
++          if (!_cbor_map_add_key(map, item) &&
++              !(cbor_map_is_definite(map) &&
++                _cbor_map_grow_definite(
++                    map, cbor_map_size(map) + ctx->stack->top->subitems / 2) &&
++                _cbor_map_add_key(map, item))) {
+             ctx->creation_failed = true;
+             cbor_decref(&item);
+             return;
+@@ -304,7 +334,11 @@ void cbor_builder_string_start_callback(void* context) {
+ void cbor_builder_array_start_callback(void* context, uint64_t size) {
+   struct _cbor_decoder_context* ctx = context;
+   CHECK_LENGTH(ctx, size);
+-  cbor_item_t* res = cbor_new_definite_array(size);
++  // An invalid input can declare more items than it holds. Preallocate only
++  // what fits and grow as items arrive, so that decoding fails where it would
++  // have with the declared size.
++  cbor_item_t* res =
++      cbor_new_definite_array(_cbor_builder_preallocation(ctx, size, 1));
+   CHECK_RES(ctx, res);
+   if (size > 0) {
+     PUSH_CTX_STACK(ctx, res, size);
+@@ -336,7 +370,9 @@ void cbor_builder_map_start_callback(void* context, uint64_t size) {
+     ctx->creation_failed = true;
+     return;
+   }
+-  cbor_item_t* res = cbor_new_definite_map(size);
++  // As for arrays; each pair takes at least two bytes
++  cbor_item_t* res =
++      cbor_new_definite_map(_cbor_builder_preallocation(ctx, size, 2));
+   CHECK_RES(ctx, res);
+   if (size > 0) {
+     PUSH_CTX_STACK(ctx, res, size * 2);
+diff --git a/src/cbor/internal/builder_callbacks.h b/src/cbor/internal/builder_callbacks.h
+index 587ad99be8ee1876e04035106ce6c1c493cb9d13..1e8e282be252e3298c16fbce013a278e9c34a0fe 100644
+--- a/src/cbor/internal/builder_callbacks.h
++++ b/src/cbor/internal/builder_callbacks.h
+@@ -22,6 +22,13 @@ struct _cbor_decoder_context {
+   bool syntax_error;
+   cbor_item_t* root;
+   struct _cbor_stack* stack;
++  /** Size of the input */
++  size_t source_size;
++  /**
++   * Offset of the item being decoded, or `NULL` if the input size is unknown.
++   * Definite arrays and maps are then preallocated as declared.
++   */
++  const size_t* read;
+ };
+ 
+ /** Internal helper: Append item to the top of the stack while handling errors.
+diff --git a/src/cbor/internal/map_utils.h b/src/cbor/internal/map_utils.h
+index a7fa8f5467251a4218a8d032a486be49d9e25b3f..b941fe6d9aa68d7b94ae7b3f5bdc523ff5fefcc6 100644
+--- a/src/cbor/internal/map_utils.h
++++ b/src/cbor/internal/map_utils.h
+@@ -43,6 +43,19 @@ _CBOR_NODISCARD CBOR_NO_EXPORT bool _cbor_map_add_key(cbor_item_t* item,
+ _CBOR_NODISCARD CBOR_NO_EXPORT bool _cbor_map_add_value(cbor_item_t* item,
+                                                         cbor_item_t* value);
+ 
++/** Grow the storage of a full definite map
++ *
++ * For the decoder, which preallocates less than the declared size when the
++ * input cannot hold it. Grows by `CBOR_BUFFER_GROWTH`, to at most \p limit
++ * pairs.
++ *
++ * @param item A definite map with no free storage
++ * @param limit Maximum number of pairs, greater than the current size
++ * @return `false` if the reallocation failed
++ */
++_CBOR_NODISCARD CBOR_NO_EXPORT _CBOR_COLD bool _cbor_map_grow_definite(
++    cbor_item_t* item, size_t limit);
++
+ #ifdef __cplusplus
+ }
+ #endif
+diff --git a/src/cbor/internal/memory_utils.c b/src/cbor/internal/memory_utils.c
+index f74b8e45055bd3cc163fdeff7f8e10f48d2edba3..17388e532d86b03e52043cc38046b271ee1eb103 100644
+--- a/src/cbor/internal/memory_utils.c
++++ b/src/cbor/internal/memory_utils.c
+@@ -37,6 +37,15 @@ size_t _cbor_safe_signaling_add(size_t a, size_t b) {
+   return 0;
+ }
+ 
++size_t _cbor_grown_capacity(size_t capacity, size_t limit) {
++  CBOR_ASSERT(capacity < limit);
++  size_t grown = _cbor_safe_to_multiply(CBOR_BUFFER_GROWTH, capacity)
++                     ? CBOR_BUFFER_GROWTH * capacity
++                     : SIZE_MAX;
++  if (grown <= capacity) grown = capacity + 1;
++  return grown < limit ? grown : limit;
++}
++
+ void* _cbor_alloc_multiple(size_t item_size, size_t item_count) {
+   if (_cbor_safe_to_multiply(item_size, item_count)) {
+     return _cbor_malloc(item_size * item_count);
+diff --git a/src/cbor/internal/memory_utils.h b/src/cbor/internal/memory_utils.h
+index ee89551c67bc0f83777137b5504ab4d0c7a54770..0d32a8811a9d37776a995c79ad26ea336fdb7a85 100644
+--- a/src/cbor/internal/memory_utils.h
++++ b/src/cbor/internal/memory_utils.h
+@@ -23,6 +23,11 @@ bool _cbor_safe_to_add(size_t a, size_t b);
+ _CBOR_NODISCARD
+ size_t _cbor_safe_signaling_add(size_t a, size_t b);
+ 
++/** Capacity to grow a full buffer to: `CBOR_BUFFER_GROWTH` times
++ * \p capacity, but at least \p capacity + 1 and at most \p limit */
++_CBOR_NODISCARD
++size_t _cbor_grown_capacity(size_t capacity, size_t limit);
++
+ /** Overflow-proof contiguous array allocation
+  *
+  * @param item_size
+diff --git a/src/cbor/internal/stack.c b/src/cbor/internal/stack.c
+index c05d1a18281da7eca63b936389ba55f035a679e5..fa7f036b040e28aed817b13464f22a2b49d6fcae 100644
+--- a/src/cbor/internal/stack.c
++++ b/src/cbor/internal/stack.c
+@@ -24,7 +24,8 @@ struct _cbor_stack_record* _cbor_stack_push(struct _cbor_stack* stack,
+       _cbor_malloc(sizeof(struct _cbor_stack_record));
+   if (new_top == NULL) return NULL;
+ 
+-  *new_top = (struct _cbor_stack_record){stack->top, item, subitems};
++  *new_top = (struct _cbor_stack_record){stack->top, item, subitems,
++                                         _cbor_stack_pending(stack)};
+   stack->top = new_top;
+   stack->size++;
+   return new_top;
+diff --git a/src/cbor/internal/stack.h b/src/cbor/internal/stack.h
+index 22c9f4e310926f4f95e6ec0b453e00e41f571faa..028a235a22f571312908189af50268c4788d0626 100644
+--- a/src/cbor/internal/stack.h
++++ b/src/cbor/internal/stack.h
+@@ -27,14 +27,38 @@ struct _cbor_stack_record {
+    * upwards.
+    */
+   size_t subitems;
++  /**
++   * Subitems the records below still expect after the ones in progress,
++   * saturated at `SIZE_MAX`. Set on push: only the top record receives
++   * subitems.
++   */
++  size_t pending_below;
+ };
+ 
++/** Subitems \p record expects after the one in progress
++ *
++ * Indefinite items expect none in particular and use `subitems` otherwise.
++ */
++static inline size_t _cbor_stack_record_pending(
++    const struct _cbor_stack_record* record) {
++  return record->subitems > 0 ? record->subitems - 1 : 0;
++}
++
+ /** Stack handle - contents and size */
+ struct _cbor_stack {
+   struct _cbor_stack_record* top;
+   size_t size;
+ };
+ 
++/** Subitems all records on \p stack expect after the ones in progress,
++ * saturated at `SIZE_MAX` */
++static inline size_t _cbor_stack_pending(const struct _cbor_stack* stack) {
++  if (stack->top == NULL) return 0;
++  size_t below = stack->top->pending_below;
++  size_t own = _cbor_stack_record_pending(stack->top);
++  return own > SIZE_MAX - below ? SIZE_MAX : below + own;
++}
++
+ _CBOR_NODISCARD
+ struct _cbor_stack _cbor_stack_init(void);
+ 
+diff --git a/src/cbor/maps.c b/src/cbor/maps.c
+index 44fb81489864fc1889dc340a13a060232535ba79..0a5fdc38bf8c420a534827ae689e16580f2a2383 100644
+--- a/src/cbor/maps.c
++++ b/src/cbor/maps.c
+@@ -98,6 +98,22 @@ bool _cbor_map_add_key(cbor_item_t* item, cbor_item_t* key) {
+   return true;
+ }
+ 
++bool _cbor_map_grow_definite(cbor_item_t* item, size_t limit) {
++  CBOR_ASSERT(cbor_isa_map(item));
++  CBOR_ASSERT(cbor_map_is_definite(item));
++  struct _cbor_map_metadata* metadata = &item->metadata.map_metadata;
++  CBOR_ASSERT(metadata->end_ptr == metadata->allocated);
++  size_t new_allocation = _cbor_grown_capacity(metadata->allocated, limit);
++  unsigned char* new_data = _cbor_realloc_multiple(
++      item->data, sizeof(struct cbor_pair), new_allocation);
++  if (new_data == NULL) {
++    return false;
++  }
++  item->data = new_data;
++  metadata->allocated = new_allocation;
++  return true;
++}
++
+ bool _cbor_map_add_value(cbor_item_t* item, cbor_item_t* value) {
+   CBOR_ASSERT(cbor_isa_map(item));
+   // _cbor_map_add_key must have left a pair with no value yet
+diff --git a/test/CMakeLists.txt b/test/CMakeLists.txt
+index 294cb22f31402e5513f68493c80c3d61a0e5d1d6..d48738362b23042d85c7c40cdda4805eb95ace06 100644
+--- a/test/CMakeLists.txt
++++ b/test/CMakeLists.txt
+@@ -26,7 +26,6 @@ foreach(test_file ${TESTS})
+   target_compile_definitions(${NAME} PRIVATE
+     CBOR_TEST_VECTORS_DIR="${CMAKE_CURRENT_SOURCE_DIR}/data/cbor-test-vectors"
+     $<$<BOOL:${HUGE_FUZZ}>:HUGE_FUZZ>
+-    $<$<BOOL:${SANE_MALLOC}>:SANE_MALLOC>
+     $<$<BOOL:${PRINT_FUZZ}>:PRINT_FUZZ>
+     $<$<BOOL:${HAVE_EIGHT_BYTE_SIZE_T}>:EIGHT_BYTE_SIZE_T>)
+   add_test(NAME ${NAME} COMMAND ${NAME})
+diff --git a/test/bad_inputs_test.c b/test/bad_inputs_test.c
+index e346a78d5fe463db5ee07103c02f9b49eb1152f6..61112696ccc6a5a81439878d7bcead6a6e0242c0 100644
+--- a/test/bad_inputs_test.c
++++ b/test/bad_inputs_test.c
+@@ -37,24 +37,31 @@ static void test_3(void** _state _CBOR_UNUSED) {
+   assert_size_equal(res.error.position, 1);
+ }
+ 
+-#ifdef SANE_MALLOC
++/* Map declaring ~3.2 * 10^9 pairs */
+ unsigned char data4[] = {0xBA, 0xC1, 0xE8, 0x3E, 0xE7, 0x20, 0xA8};
+ static void test_4(void** _state _CBOR_UNUSED) {
+   item = cbor_load(data4, 7, &res);
+   assert_null(item);
++#ifdef EIGHT_BYTE_SIZE_T
++  /* Only the pairs that fit in the input are preallocated */
++  assert_true(res.error.code == CBOR_ERR_NOTENOUGHDATA);
++  assert_size_equal(res.error.position, 7);
++#else
++  /* Twice the pair count, the number of items, does not fit in size_t */
+   assert_true(res.error.code == CBOR_ERR_MEMERROR);
+   assert_size_equal(res.error.position, 5);
++#endif
+ }
+ 
++/* Array declaring ~3.7 * 10^9 items */
+ unsigned char data5[] = {0x9A, 0xDA, 0x3A, 0xB2, 0x7F, 0x29};
+ static void test_5(void** _state _CBOR_UNUSED) {
+-  assert_true(res.error.code == CBOR_ERR_MEMERROR);
+   item = cbor_load(data5, 6, &res);
+   assert_null(item);
+-  assert_size_equal(res.error.position, 5);
+-  /* Indef string expectation mismatch */
++  /* Only the items that fit in the input are preallocated */
++  assert_true(res.error.code == CBOR_ERR_NOTENOUGHDATA);
++  assert_size_equal(res.error.position, 6);
+ }
+-#endif
+ 
+ unsigned char data6[] = {0x7F, 0x21, 0x4C, 0x02, 0x40};
+ static void test_6(void** _state _CBOR_UNUSED) {
+@@ -65,15 +72,15 @@ static void test_6(void** _state _CBOR_UNUSED) {
+ }
+ 
+ #ifdef EIGHT_BYTE_SIZE_T
+-/* Extremely high size value (overflows size_t in representation size). Only
+- * works with 64b sizes */
++/* Extremely high size value (its storage size overflows size_t). Only the
++ * items that fit in the input are preallocated. Only works with 64b sizes */
+ unsigned char data7[] = {0xA2, 0x9B, 0x80, 0x00, 0x00, 0x00, 0x00, 0x00,
+                          0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00};
+ static void test_7(void** _state _CBOR_UNUSED) {
+   item = cbor_load(data7, 16, &res);
+   assert_null(item);
+-  assert_true(res.error.code == CBOR_ERR_MEMERROR);
+-  assert_size_equal(res.error.position, 10);
++  assert_true(res.error.code == CBOR_ERR_NOTENOUGHDATA);
++  assert_size_equal(res.error.position, 16);
+ }
+ #endif
+ 
+@@ -100,11 +107,8 @@ static void test_9(void** _state _CBOR_UNUSED) {
+ int main(void) {
+   const struct CMUnitTest tests[] = {
+       cmocka_unit_test(test_1), cmocka_unit_test(test_2),
+-      cmocka_unit_test(test_3),
+-#ifdef SANE_MALLOC
+-      cmocka_unit_test(test_4), cmocka_unit_test(test_5),
+-#endif
+-      cmocka_unit_test(test_6),
++      cmocka_unit_test(test_3), cmocka_unit_test(test_4),
++      cmocka_unit_test(test_5), cmocka_unit_test(test_6),
+ #ifdef EIGHT_BYTE_SIZE_T
+       cmocka_unit_test(test_7),
+ #endif
+diff --git a/test/callbacks_test.c b/test/callbacks_test.c
+index 284c6da3c131d07384d72be27544c9142bfc9257..2887588242a25ff9fcf58adde2e993c54b6cdb5b 100644
+--- a/test/callbacks_test.c
++++ b/test/callbacks_test.c
+@@ -337,7 +337,8 @@ static void test_append_array_failure(void** _state _CBOR_UNUSED) {
+   };
+   cbor_item_t* item = cbor_build_uint8(42);
+ 
+-  _cbor_builder_append(item, &context);
++  // The array has no room for the item, and growing it fails
++  WITH_MOCK_MALLOC({ _cbor_builder_append(item, &context); }, 1, REALLOC_FAIL);
+ 
+   assert_true(context.creation_failed);
+   assert_false(context.syntax_error);
+@@ -442,5 +443,5 @@ int main(void) {
+       cmocka_unit_test(test_invalid_state_indef_break),
+   };
+ 
+-  cmocka_run_group_tests(tests, NULL, NULL);
++  return cmocka_run_group_tests(tests, NULL, NULL);
+ }
+diff --git a/test/load_preallocation_test.c b/test/load_preallocation_test.c
+new file mode 100644
+index 0000000000000000000000000000000000000000..1415ba5c9e220e91513d58a616e9e00bc3348af3
+--- /dev/null
++++ b/test/load_preallocation_test.c
+@@ -0,0 +1,281 @@
++/*
++ * SPDX-FileCopyrightText: 2014-2026 Pavel Kalvoda <me@pavelkalvoda.com>
++ * SPDX-License-Identifier: MIT
++ */
++
++/* cbor_load preallocates definite arrays and maps only as far as the input can
++ * hold their items */
++
++#include <stdlib.h>
++#include <string.h>
++
++#include "assertions.h"
++#include "cbor.h"
++#include "cbor/internal/builder_callbacks.h"
++#include "cbor/internal/stack.h"
++#include "test_allocator.h"
++
++/* Smallest declared size that is checked against the input */
++#define CHECKED_SIZE (CBOR_MAX_UNCHECKED_DECLARED_SIZE + 1)
++
++static size_t largest_request, total_requested;
++
++static void* tracking_malloc(size_t size) {
++  if (size > largest_request) largest_request = size;
++  total_requested += size;
++  return malloc(size);
++}
++
++static void* tracking_realloc(void* ptr, size_t size) {
++  if (size > largest_request) largest_request = size;
++  total_requested += size;
++  return realloc(ptr, size);
++}
++
++/* Expect a truncation error, recording the allocations */
++static void assert_truncated(const unsigned char* data, size_t size) {
++  struct cbor_load_result res;
++  largest_request = total_requested = 0;
++  cbor_set_allocs(tracking_malloc, tracking_realloc, free);
++  cbor_item_t* item = cbor_load(data, size, &res);
++  cbor_set_allocs(malloc, realloc, free);
++  assert_null(item);
++  assert_true(res.error.code == CBOR_ERR_NOTENOUGHDATA);
++  assert_size_equal(res.error.position, size);
++}
++
++static void assert_load_error(const unsigned char* data, size_t size,
++                              cbor_error_code code, size_t position) {
++  struct cbor_load_result res;
++  cbor_item_t* item = cbor_load(data, size, &res);
++  assert_null(item);
++  assert_true(res.error.code == code);
++  assert_size_equal(res.error.position, position);
++}
++
++/* [[[[0, {0: 0}]]]] has no spare byte */
++unsigned char tight[] = {0x81, 0x81, 0x81, 0x82, 0x00, 0xA1, 0x00, 0x00};
++
++static void test_tight_input(void** _state _CBOR_UNUSED) {
++  struct cbor_load_result res;
++  cbor_item_t* item = cbor_load(tight, sizeof(tight), &res);
++  assert_non_null(item);
++  assert_size_equal(res.read, sizeof(tight));
++  cbor_item_t* level = item;
++  for (int i = 0; i < 3; i++) {
++    assert_size_equal(cbor_array_size(level), 1);
++    assert_size_equal(cbor_array_allocated(level), 1);
++    level = cbor_array_handle(level)[0];
++  }
++  assert_size_equal(cbor_array_size(level), 2);
++  assert_size_equal(cbor_array_allocated(level), 2);
++  assert_size_equal(cbor_map_size(cbor_array_handle(level)[1]), 1);
++  assert_size_equal(cbor_map_allocated(cbor_array_handle(level)[1]), 1);
++  cbor_decref(&item);
++
++  assert_load_error(tight, sizeof(tight) - 1, CBOR_ERR_NOTENOUGHDATA,
++                    sizeof(tight) - 1);
++}
++
++static void test_large_valid_containers(void** _state _CBOR_UNUSED) {
++  /* [0, 0, ..., 0] with 1000 items, then {0: 0, ...} with 1000 pairs */
++  unsigned char data[1 + 3 + 1000 + 3 + 2000];
++  size_t pos = 0;
++  data[pos++] = 0x82;
++  data[pos++] = 0x99;
++  data[pos++] = 0x03;
++  data[pos++] = 0xE8;
++  memset(data + pos, 0, 1000);
++  pos += 1000;
++  data[pos++] = 0xB9;
++  data[pos++] = 0x03;
++  data[pos++] = 0xE8;
++  memset(data + pos, 0, 2000);
++  pos += 2000;
++  assert_size_equal(pos, sizeof(data));
++
++  struct cbor_load_result res;
++  cbor_item_t* item = cbor_load(data, sizeof(data), &res);
++  assert_non_null(item);
++  cbor_item_t* array = cbor_array_handle(item)[0];
++  assert_size_equal(cbor_array_size(array), 1000);
++  assert_size_equal(cbor_array_allocated(array), 1000);
++  cbor_item_t* map = cbor_array_handle(item)[1];
++  assert_size_equal(cbor_map_size(map), 1000);
++  assert_size_equal(cbor_map_allocated(map), 1000);
++  cbor_decref(&item);
++}
++
++/* 5-byte headers declaring 2^28 items or pairs */
++unsigned char huge_array[] = {0x9A, 0x10, 0x00, 0x00, 0x00};
++unsigned char huge_map[] = {0xBA, 0x10, 0x00, 0x00, 0x00};
++/* Nested in containers that still expect items */
++unsigned char huge_nested[] = {0x84, 0xA2, 0x00, 0xD8, 0x20, 0x9F,
++                               0x9A, 0x10, 0x00, 0x00, 0x00};
++
++static void test_oversized_claims(void** _state _CBOR_UNUSED) {
++  assert_truncated(huge_array, sizeof(huge_array));
++  assert_true(total_requested < 256);
++  assert_truncated(huge_map, sizeof(huge_map));
++  assert_true(total_requested < 256);
++  assert_truncated(huge_nested, sizeof(huge_nested));
++  assert_true(total_requested < 1024);
++}
++
++#ifdef EIGHT_BYTE_SIZE_T
++/* A 9-byte header declaring 2^33 items, 64 GiB of storage */
++unsigned char huge_array_64[] = {0x9B, 0x00, 0x00, 0x00, 0x02,
++                                 0x00, 0x00, 0x00, 0x00};
++
++static void test_oversized_claims_64(void** _state _CBOR_UNUSED) {
++  assert_truncated(huge_array_64, sizeof(huge_array_64));
++  assert_true(total_requested < 256);
++}
++#endif
++
++/* Each header declares 2^20 items and is the first item of the one before */
++#define CHAIN_LENGTH 400
++
++static void test_chained_claims(void** _state _CBOR_UNUSED) {
++  const unsigned char array_header[] = {0x9A, 0x00, 0x10, 0x00, 0x00};
++  const unsigned char map_header[] = {0xBA, 0x00, 0x10, 0x00, 0x00};
++  /* With an indefinite array and a tag in between */
++  const unsigned char wrapped_header[] = {0x9A, 0x00, 0x10, 0x00,
++                                          0x00, 0x9F, 0xC6};
++  const unsigned char* headers[] = {array_header, map_header, wrapped_header};
++  size_t header_sizes[] = {sizeof(array_header), sizeof(map_header),
++                           sizeof(wrapped_header)};
++  for (size_t i = 0; i < 3; i++) {
++    size_t size = CHAIN_LENGTH * header_sizes[i];
++    unsigned char* data = malloc(size);
++    for (size_t j = 0; j < CHAIN_LENGTH; j++) {
++      memcpy(data + j * header_sizes[i], headers[i], header_sizes[i]);
++    }
++    assert_truncated(data, size);
++    /* Only the first container gets storage, for what the input can hold */
++    assert_true(largest_request <= size * sizeof(cbor_item_t*));
++    assert_true(total_requested < 64 * size);
++    free(data);
++  }
++}
++
++/* An array of 32 items whose first one is an array or map declaring
++ * CHECKED_SIZE items, then `items` bytes of 0x01. The inner container cannot
++ * hold all its items if the outer one is to get the rest, so its storage starts
++ * short. */
++static unsigned char* grown(bool map, size_t items, size_t* size) {
++  unsigned char* data = malloc(2 + 9 + items + 1);
++  data[0] = 0x98;
++  data[1] = 0x20;
++  *size = 2 + (map ? cbor_encode_map_start(CHECKED_SIZE, data + 2, 9)
++                   : cbor_encode_array_start(CHECKED_SIZE, data + 2, 9));
++  memset(data + *size, 0x01, items);
++  *size += items;
++  return data;
++}
++
++/* Decoding fails where it would with the declared size preallocated */
++static void test_same_errors(void** _state _CBOR_UNUSED) {
++  /* Array of 100 items, then a break or a reserved value */
++  const unsigned char break_after_claim[] = {0x98, 0x64, 0xFF};
++  assert_load_error(break_after_claim, sizeof(break_after_claim),
++                    CBOR_ERR_SYNTAXERROR, 3);
++  const unsigned char reserved_after_claim[] = {0x98, 0x64, 0x1C};
++  assert_load_error(reserved_after_claim, sizeof(reserved_after_claim),
++                    CBOR_ERR_MALFORMATED, 2);
++  const unsigned char break_after_huge_claim[] = {0x9A, 0x11, 0x27,
++                                                  0x00, 0x00, 0xFF};
++  assert_load_error(break_after_huge_claim, sizeof(break_after_huge_claim),
++                    CBOR_ERR_SYNTAXERROR, 6);
++  const unsigned char reserved_after_huge_claim[] = {0x9A, 0x11, 0x27,
++                                                     0x00, 0x00, 0x1C};
++  assert_load_error(reserved_after_huge_claim,
++                    sizeof(reserved_after_huge_claim), CBOR_ERR_MALFORMATED, 5);
++
++  /* The inner container grows to completion, then a break follows */
++  size_t size;
++  unsigned char* data = grown(false, CHECKED_SIZE, &size);
++  assert_truncated(data, size);
++  data[size] = 0xFF;
++  assert_load_error(data, size + 1, CBOR_ERR_SYNTAXERROR, size + 1);
++  free(data);
++  data = grown(true, 2 * CHECKED_SIZE, &size);
++  assert_truncated(data, size);
++  data[size] = 0xFF;
++  assert_load_error(data, size + 1, CBOR_ERR_SYNTAXERROR, size + 1);
++  free(data);
++}
++
++static void test_growth_failure(void** _state _CBOR_UNUSED) {
++  struct cbor_load_result res;
++  size_t size;
++  for (int map = 0; map <= 1; map++) {
++    unsigned char* data = grown(map, 1, &size);
++    WITH_MOCK_MALLOC(
++        {
++          assert_null(cbor_load(data, size, &res));
++          assert_true(res.error.code == CBOR_ERR_MEMERROR);
++          assert_size_equal(res.error.position, size);
++        },
++        // Outer array (item, storage, stack record), inner container (item,
++        // stack record; no storage), the first item, and growing for it
++        7, MALLOC, MALLOC, MALLOC, MALLOC, MALLOC, MALLOC, REALLOC_FAIL);
++    free(data);
++  }
++}
++
++/* Up to CBOR_MAX_UNCHECKED_DECLARED_SIZE, the declared size is preallocated.
++ * Each map is the first key of the one before. */
++static void test_unchecked_claims(void** _state _CBOR_UNUSED) {
++  if (CBOR_MAX_UNCHECKED_DECLARED_SIZE == 0 ||
++      CBOR_MAX_UNCHECKED_DECLARED_SIZE > 4096)
++    skip();
++  unsigned char header[9];
++  size_t header_size =
++      cbor_encode_map_start(CBOR_MAX_UNCHECKED_DECLARED_SIZE, header, 9);
++  size_t size = 100 * header_size;
++  unsigned char* data = malloc(size);
++  for (size_t i = 0; i < 100; i++)
++    memcpy(data + i * header_size, header, header_size);
++  assert_truncated(data, size);
++  assert_true(total_requested <=
++              100 *
++                  (CBOR_MAX_UNCHECKED_DECLARED_SIZE * sizeof(struct cbor_pair) +
++                   sizeof(cbor_item_t) + sizeof(struct _cbor_stack_record)));
++  free(data);
++}
++
++/* Without the input size, the builder preallocates the declared size */
++static void test_unknown_input_size(void** _state _CBOR_UNUSED) {
++  struct _cbor_stack stack = _cbor_stack_init();
++  struct _cbor_decoder_context context = {.stack = &stack};
++
++  cbor_builder_array_start_callback(&context, 1000);
++  assert_false(context.creation_failed);
++  assert_size_equal(cbor_array_allocated(stack.top->item), 1000);
++  cbor_decref(&stack.top->item);
++  _cbor_stack_pop(&stack);
++
++  cbor_builder_map_start_callback(&context, 1000);
++  assert_false(context.creation_failed);
++  assert_size_equal(cbor_map_allocated(stack.top->item), 1000);
++  cbor_decref(&stack.top->item);
++  _cbor_stack_pop(&stack);
++}
++
++int main(void) {
++  const struct CMUnitTest tests[] = {
++      cmocka_unit_test(test_tight_input),
++      cmocka_unit_test(test_large_valid_containers),
++      cmocka_unit_test(test_oversized_claims),
++#ifdef EIGHT_BYTE_SIZE_T
++      cmocka_unit_test(test_oversized_claims_64),
++#endif
++      cmocka_unit_test(test_chained_claims),
++      cmocka_unit_test(test_same_errors),
++      cmocka_unit_test(test_growth_failure),
++      cmocka_unit_test(test_unchecked_claims),
++      cmocka_unit_test(test_unknown_input_size),
++  };
++  return cmocka_run_group_tests(tests, NULL, NULL);
++}
+diff --git a/test/memory_utils_test.c b/test/memory_utils_test.c
+index 7de0352e615e673284cca4b10172ef2bd4882eaa..277a1f8fe270fff998caf37d6abf8954dc60295d 100644
+--- a/test/memory_utils_test.c
++++ b/test/memory_utils_test.c
+@@ -46,12 +46,33 @@ static void test_realloc_multiple(void** _state _CBOR_UNUSED) {
+   assert_null(_cbor_realloc_multiple(NULL, SIZE_MAX, 2));
+ }
+ 
++static void test_alloc_multiple(void** _state _CBOR_UNUSED) {
++  unsigned char* data =
++      _cbor_alloc_multiple(/*item_size=*/1, /*item_count=*/10);
++  data[9] = 0x2b;  // Sanitizer will stop us if not ok
++  free(data);
++
++  assert_null(_cbor_alloc_multiple(SIZE_MAX, 2));
++}
++
++static void test_grown_capacity(void** _state _CBOR_UNUSED) {
++  assert_size_equal(_cbor_grown_capacity(0, 10), 1);
++  assert_size_equal(_cbor_grown_capacity(1, 2), 2);
++  assert_size_equal(_cbor_grown_capacity(4, 1000),
++                    CBOR_BUFFER_GROWTH > 1 ? 4 * CBOR_BUFFER_GROWTH : 5);
++  assert_size_equal(_cbor_grown_capacity(9, 10), 10);
++  assert_size_equal(_cbor_grown_capacity(SIZE_MAX / 2 + 1, SIZE_MAX), SIZE_MAX);
++  assert_size_equal(_cbor_grown_capacity(SIZE_MAX - 1, SIZE_MAX), SIZE_MAX);
++}
++
+ int main(void) {
+   const struct CMUnitTest tests[] = {
+       cmocka_unit_test(test_safe_multiply),
+       cmocka_unit_test(test_safe_add),
+       cmocka_unit_test(test_safe_signalling_add),
+       cmocka_unit_test(test_realloc_multiple),
++      cmocka_unit_test(test_alloc_multiple),
++      cmocka_unit_test(test_grown_capacity),
+   };
+   return cmocka_run_group_tests(tests, NULL, NULL);
+ }
+diff --git a/test/stack_test.c b/test/stack_test.c
+new file mode 100644
+index 0000000000000000000000000000000000000000..e09911164c4eb06aad0ec42467841bacc6ed19db
+--- /dev/null
++++ b/test/stack_test.c
+@@ -0,0 +1,73 @@
++/*
++ * SPDX-FileCopyrightText: 2014-2026 Pavel Kalvoda <me@pavelkalvoda.com>
++ * SPDX-License-Identifier: MIT
++ */
++
++#include "cbor/internal/stack.h"
++#include "assertions.h"
++#include "cbor.h"
++
++static void test_pending(void** _state _CBOR_UNUSED) {
++  struct _cbor_stack stack = _cbor_stack_init();
++  /* Records do not look at their items */
++  cbor_item_t* item = cbor_build_uint8(0);
++  assert_size_equal(_cbor_stack_pending(&stack), 0);
++
++  /* A definite array with three items left, one of them in progress */
++  assert_non_null(_cbor_stack_push(&stack, item, 3));
++  assert_size_equal(stack.top->pending_below, 0);
++  assert_size_equal(_cbor_stack_pending(&stack), 2);
++
++  /* A definite map with two pairs left */
++  assert_non_null(_cbor_stack_push(&stack, item, 4));
++  assert_size_equal(stack.top->pending_below, 2);
++  assert_size_equal(_cbor_stack_pending(&stack), 5);
++
++  /* Items arrive at the top record only */
++  stack.top->subitems--;
++  assert_size_equal(_cbor_stack_pending(&stack), 4);
++
++  /* A tag: its only subitem is the one in progress */
++  assert_non_null(_cbor_stack_push(&stack, item, 1));
++  assert_size_equal(stack.top->pending_below, 4);
++  assert_size_equal(_cbor_stack_pending(&stack), 4);
++
++  /* An indefinite map flips between expecting a key and a value */
++  assert_non_null(_cbor_stack_push(&stack, item, 0));
++  assert_size_equal(_cbor_stack_pending(&stack), 4);
++  stack.top->subitems ^= 1;
++  assert_size_equal(_cbor_stack_pending(&stack), 4);
++
++  _cbor_stack_pop(&stack);
++  _cbor_stack_pop(&stack);
++  assert_size_equal(_cbor_stack_pending(&stack), 4);
++  _cbor_stack_pop(&stack);
++  _cbor_stack_pop(&stack);
++  assert_size_equal(_cbor_stack_pending(&stack), 0);
++  cbor_decref(&item);
++}
++
++static void test_pending_saturates(void** _state _CBOR_UNUSED) {
++  struct _cbor_stack stack = _cbor_stack_init();
++  cbor_item_t* item = cbor_build_uint8(0);
++  assert_non_null(_cbor_stack_push(&stack, item, SIZE_MAX));
++  assert_size_equal(_cbor_stack_pending(&stack), SIZE_MAX - 1);
++  assert_non_null(_cbor_stack_push(&stack, item, 3));
++  assert_size_equal(stack.top->pending_below, SIZE_MAX - 1);
++  assert_size_equal(_cbor_stack_pending(&stack), SIZE_MAX);
++  assert_non_null(_cbor_stack_push(&stack, item, 3));
++  assert_size_equal(stack.top->pending_below, SIZE_MAX);
++  assert_size_equal(_cbor_stack_pending(&stack), SIZE_MAX);
++  _cbor_stack_pop(&stack);
++  _cbor_stack_pop(&stack);
++  _cbor_stack_pop(&stack);
++  cbor_decref(&item);
++}
++
++int main(void) {
++  const struct CMUnitTest tests[] = {
++      cmocka_unit_test(test_pending),
++      cmocka_unit_test(test_pending_saturates),
++  };
++  return cmocka_run_group_tests(tests, NULL, NULL);
++}

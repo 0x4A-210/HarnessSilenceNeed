@@ -1,0 +1,3668 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 345d7eed0646789c9a43680b161b5117ecf67f46..678fd01c24588ffaeb2f7c01ee7a90f524a681a2 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -302,7 +302,6 @@ set(WABT_LIBRARY_CC
+   src/common.cc
+   src/config.cc
+   src/config.h.in
+-  src/decompiler.cc
+   src/error-formatter.cc
+   src/expr-visitor.cc
+   src/feature.cc
+@@ -352,10 +351,6 @@ set(WABT_LIBRARY_H
+   include/wabt/binding-hash.h
+   include/wabt/color.h
+   include/wabt/common.h
+-  include/wabt/decompiler-ast.h
+-  include/wabt/decompiler-ls.h
+-  include/wabt/decompiler-naming.h
+-  include/wabt/decompiler.h
+   include/wabt/error-formatter.h
+   include/wabt/expr-visitor.h
+   include/wabt/feature.h
+@@ -634,13 +629,6 @@ if (BUILD_TOOLS)
+     INSTALL
+   )
+ 
+-  # wasm-decompile
+-  wabt_executable(
+-    NAME wasm-decompile
+-    SOURCES src/tools/wasm-decompile.cc
+-    INSTALL
+-  )
+-
+   if(BUILD_FUZZ_TOOLS)
+     # wasm2wat-fuzz
+     wabt_executable(
+diff --git a/README.md b/README.md
+index 44ea9e38e0be68843c7db78734481ad910e1b941..118d9cb9eca8870aacaa8726035ed09a832d3405 100644
+--- a/README.md
++++ b/README.md
+@@ -8,7 +8,6 @@ WABT (we pronounce it "wabbit") is a suite of tools for WebAssembly, including:
+  - [**wasm2wat**](https://webassembly.github.io/wabt/doc/wasm2wat.1.html): the inverse of wat2wasm, translate from the binary format back to the text format (also known as a .wat)
+  - [**wasm-objdump**](https://webassembly.github.io/wabt/doc/wasm-objdump.1.html): print information about a wasm binary. Similiar to objdump.
+  - [**wasm-interp**](https://webassembly.github.io/wabt/doc/wasm-interp.1.html): decode and run a WebAssembly binary file using a stack-based interpreter
+- - [**wasm-decompile**](https://webassembly.github.io/wabt/doc/wasm-decompile.1.html): decompile a wasm binary into readable C-like syntax.
+  - [**wat-desugar**](https://webassembly.github.io/wabt/doc/wat-desugar.1.html): parse .wat text form as supported by the spec interpreter (s-expressions, flat syntax, or mixed) and print "canonical" flat format
+  - [**wasm2c**](https://webassembly.github.io/wabt/doc/wasm2c.1.html): convert a WebAssembly binary file to a C source and header
+  - [**wasm-strip**](https://webassembly.github.io/wabt/doc/wasm-strip.1.html): remove sections of a WebAssembly binary file
+@@ -281,24 +280,6 @@ $ bin/wasm-interp --help
+ 
+ See [wast2json.md](docs/wast2json.md).
+ 
+-## Running wasm-decompile
+-
+-For example:
+-
+-```sh
+-# parse binary file test.wasm and write text file test.dcmp
+-$ bin/wasm-decompile test.wasm -o test.dcmp
+-```
+-
+-You can use `--help` to get additional help:
+-
+-```console
+-$ bin/wasm-decompile --help
+-```
+-
+-See [decompiler.md](docs/decompiler.md) for more information on the language
+-being generated.
+-
+ ## Running wasm2c
+ 
+ See [wasm2c.md](wasm2c/README.md)
+diff --git a/docs/decompiler.md b/docs/decompiler.md
+deleted file mode 100644
+index c2d931d502ac5cfbc1d87e2e031f975e22c6e44a..0000000000000000000000000000000000000000
+--- a/docs/decompiler.md
++++ /dev/null
+@@ -1,180 +0,0 @@
+-# wasm-decompile
+-
+-Decompiles binary wasm modules into a text format that is significantly
+-more compact and familiar (for users of C-style languages).
+-
+-Example:
+-
+-`bin/wasm-decompile test.wasm -o test.dcmp`
+-
+-## Goals.
+-
+-This tool is aimed at users that want to be able to "read" large volumes
+-of Wasm code such as language, runtime and tool developers, or any programmers
+-that may not have the source code of the generated wasm available, or are
+-trying to understand what the generated code does.
+-
+-The syntax has been designed to be as light-weight and as readable as possible,
+-while still allowing one to see the underlying Wasm constructs clearly.
+-
+-## Non-goals.
+-
+-Be a programming language.
+-
+-Though compiling this output code back into a wasm module is possible,
+-such functionality is currently not provided. The format is very low-level,
+-much like Wasm itself, so even though it looks more high level than the .wat
+-format, it wouldn't be any more suitable for general purpose programming.
+-
+-## Language guide.
+-
+-This section shows some aspects of the language in terms of how they map to
+-Wasm and/or how they might differ from a typical C-like language. It does
+-not try to define the actual semantics of Wasm, the reader is expected to
+-already be mostly familiar with that.
+-
+-### Naming.
+-
+-wasm-decompile, much like wasm2wat, derives names from the name section
+-(preferrably), or linker symbols (if available), or import/export (if not
+-available in the other 2). For things that have no
+-names, names are generated starting from `a`, `b`, `c` and so forth.
+-
+-In addition, prefixes are used for things that are not arguments/locals:
+-`f_` for functions, `g_` for globals, etc.
+-
+-Existing names may be generated "demangled" C++ function signatures, which
+-in the case of functions using STL types may end up several hundred characters
+-long. Besides removing characters not typically part of an identifier, the
+-decompiler also strips common keywords/types from these in an effort to
+-reduce their size.
+-
+-Linker symbols are typically only available in wasm .o files, though if useful
+-for naming can be retained in fully linked wasm modules using the
+-`--emit-reloc` flag to `wasm.ld`. This gives you names for most functions
+-even when `--strip-debug` was used.
+-
+-### Top level declarations.
+-
+-Top level items may be preceded with `import` or `export`.
+-
+-Memory is declared like `memory m(initial: 1, max: 0);`
+-
+-Globals: `global my_glob:int;`
+-
+-Data: `data d_a(offset: 0) = "Hello, World!";`
+-
+-Functions (see below for instructions that may appear between `{}`):
+-`function f(a:int, b:int):int { return a + b; }`
+-
+-### Statements and expressions.
+-
+-An expression is generated for any sequence of Wasm instructions that
+-leave exactly 1 value on the stack.
+-
+-For instructions that leave no value values on the stack, a statement is
+-generated, which is an expression that sits on its own line in the context
+-of a control-flow block, or the function itself. A statement may also be
+-generated for expressions that return a value through control flow, such
+-as a branch instruction.
+-
+-Instructions that leave multiple values on the stack, or otherwise do stack
+-operations that break the "expression order", instead force the values to be
+-written to temporary variables (named `t1`, `t2` etc) which the subsequent
+-instructions can then operate upon (this does not happen with MVP-only code).
+-
+-### Declaration of arguments and locals.
+-
+-Arguments are defined in the function signature, as shown above.
+-
+-Locals are defined upon first use: `var my_local:int = 1;`
+-
+-### Types.
+-
+-The decompiler uses `int` and `long` for 32-bit and 64-bit integers, and
+-`float` and `double` for 32-bit and 64-bit floating point numbers.
+-
+-Besides these, there are the types `byte` and `ubyte` (8-bit), `short` and
+-`ushort` (16-bit), and `uint`, which are used exclusively with certain
+-load/store operations.
+-
+-### Loads and stores.
+-
+-These tend to be the hardest to "read" in Wasm code, as they've lost all
+-context of the data structures and types the language that Wasm was compiled
+-from was operating upon.
+-
+-wasm-decompile has a few features to try and make these more readable.
+-
+-The basic form looks like an array indexing operation, so `o[2]:int` says: read
+-element 2 from `o` when seen as an array of ints. This thus accesses 4 bytes
+-at byte-offset 8.
+-
+-`o` is just declared as an `int`, since there is no such thing as a pointer
+-type in Wasm. But wasm-decompile tries to derive them. For example, if the
+-code is doing `o[0]:int = o[1]:int + o[2]:int`, then wasm-decompile assumes
+-`o` points to a struct with 3 ints, and may instead compile this to:
+-
+-    var o:{ a:int, b:int, c:int };
+-    o.a = o.b + o.c
+-
+-The `{}` type is a nameless struct declaration (named ones tbd) that hints the
+-reader at what kind of memory layout `o` is accessing. This seems more
+-informative than just uncorrelated indices all over the code.
+-
+-Sadly, optimized output from a compiler like LLVM often reworks memory accesses
+-in such crazy ways that this "struct detection" fails, for example it falls
+-back to indexing operations when there are holes or overlaps in the memory
+-layout, or types are mixed, etc. This happens even more so when locals such
+-as `o` are being re-used for unrelated things in memory.
+-
+-For accesses that are not contiguous, but at least of the same type, the
+-decompiler will change the pointer type from `o:int` to e.g. `o:float_ptr` (and
+-similarly, it will omit the type from the actual access, `o[2]` instead
+-of `o[2]:int`).
+-
+-Additionally, wasm-decompile tried to clean up typical indexing operations.
+-For example, when accessing any array of 32-bit elements, generated Wasm
+-code often looks like `(base + (index << 2))[0]:int`, since Wasm has no
+-built-in way to scale the index by the type of thing being loaded.
+-wasm-decompile then transforms this into just `base[index]:int`, since the
+-scaling of anything between the `[]` by the type size is already implied.
+-
+-### Control flow.
+-
+-Wasm's if-then maps fairly directly to a C-like `if (c) { 1; } else { 2; }`.
+-Unlike most languages, these if-thens can also be expressions, as shown in
+-this example (wasm-decompile does not currently use the `?:` ternary).
+-
+-Wasm's loop becomes a `loop L { ...; continue L; }` structure. The
+-inclusion of a label means nested loops can continue any of them.
+-
+-Wasm's blocks are little more than a label for forward jumps, and cause
+-excessive amounts of nesting in other text formats such as .wat, so here
+-they are reduced to what they naturally are: a label. This label uses `{}`
+-for denoting a block only when used as an expression, so typically does not
+-indent, and thus doesn't cause endless nesting:
+-
+-    if (c) goto L;
+-    ...
+-    label L:
+-
+-### Operator precedence.
+-
+-wasm-decompile uses the following operator precedence to reduce the amount of
+-`()` needed in expressions, from high (needs no `()`) to low (always needs
+-`()` when nested):
+-
+-* `()`, `a`, `1`, `a()`
+-* `[]`
+-* `if () {} else {}`
+-* `*`, `/`, `%`
+-* `+`, `-`
+-* `<<`, `>>`
+-* `==`, `!=`, `<`, `>`, `>=`, `<=`
+-* `&`, `|`
+-* `min`, `max`
+-* `=`
+-
+-Only `+` and `*` are associative, i.e. can have multiple of them in sequence
+-without additional `()`.
+diff --git a/docs/doc/spectest-interp.1.html b/docs/doc/spectest-interp.1.html
+index e753a2c22fb1e9d8f5e6d7e98a057bda056c2a59..74ed09c2773f08d7d4cef3ed40943c2011d03cfa 100644
+--- a/docs/doc/spectest-interp.1.html
++++ b/docs/doc/spectest-interp.1.html
+@@ -115,8 +115,7 @@
+ <section class="Sh">
+ <h1 class="Sh" id="SEE_ALSO"><a class="permalink" href="#SEE_ALSO">SEE
+   ALSO</a></h1>
+-<p class="Pp"><a class="Xr" href="wasm-decompile.1.html">wasm-decompile(1)</a>,
+-    <a class="Xr" href="wasm-interp.1.html">wasm-interp(1)</a>,
++<p class="Pp"><a class="Xr" href="wasm-interp.1.html">wasm-interp(1)</a>,
+     <a class="Xr" href="wasm-objdump.1.html">wasm-objdump(1)</a>,
+     <a class="Xr" href="wasm-stats.1.html">wasm-stats(1)</a>,
+     <a class="Xr" href="wasm-strip.1.html">wasm-strip(1)</a>,
+@@ -136,7 +135,7 @@
+ </div>
+ <table class="foot">
+   <tr>
+-    <td class="foot-date">June 19, 2026</td>
++    <td class="foot-date">June 22, 2026</td>
+     <td class="foot-os">Debian</td>
+   </tr>
+ </table>
+diff --git a/docs/doc/wasm-decompile.1.html b/docs/doc/wasm-decompile.1.html
+deleted file mode 100644
+index 80e293b308fe92d69d99664f2127e9edbd2083fb..0000000000000000000000000000000000000000
+--- a/docs/doc/wasm-decompile.1.html
++++ /dev/null
+@@ -1,137 +0,0 @@
+-<!DOCTYPE html>
+-<html>
+-<head>
+-  <meta charset="utf-8"/>
+-  <meta name="viewport" content="width=device-width, initial-scale=1.0"/>
+-  <style>
+-    table.head, table.foot { width: 100%; }
+-    td.head-rtitle, td.foot-os { text-align: right; }
+-    td.head-vol { text-align: center; }
+-    .Nd, .Bf, .Op { display: inline; }
+-    .Pa, .Ad { font-style: italic; }
+-    .Ms { font-weight: bold; }
+-    .Bl-diag > dt { font-weight: bold; }
+-    code.Nm, .Fl, .Cm, .Ic, code.In, .Fd, .Fn, .Cd { font-weight: bold;
+-      font-family: inherit; }
+-  </style>
+-  <title>WABT(1)</title>
+-</head>
+-<body>
+-<table class="head">
+-  <tr>
+-    <td class="head-ltitle">WABT(1)</td>
+-    <td class="head-vol">General Commands Manual</td>
+-    <td class="head-rtitle">WABT(1)</td>
+-  </tr>
+-</table>
+-<div class="manual-text">
+-<section class="Sh">
+-<h1 class="Sh" id="NAME"><a class="permalink" href="#NAME">NAME</a></h1>
+-<p class="Pp"><code class="Nm">wasm-decompile</code> &#x2014;
+-    <span class="Nd"></span></p>
+-</section>
+-<section class="Sh">
+-<h1 class="Sh" id="SYNOPSIS"><a class="permalink" href="#SYNOPSIS">SYNOPSIS</a></h1>
+-<table class="Nm">
+-  <tr>
+-    <td><code class="Nm">wasm-decompile</code></td>
+-    <td>[options] <var class="Ar">filename</var></td>
+-  </tr>
+-</table>
+-</section>
+-<section class="Sh">
+-<h1 class="Sh" id="DESCRIPTION"><a class="permalink" href="#DESCRIPTION">DESCRIPTION</a></h1>
+-<p class="Pp"><code class="Nm">wasm-decompile</code> Read a file in the
+-    WebAssembly binary format, and convert it to a decompiled text file.</p>
+-<p class="Pp">The options are as follows:</p>
+-<dl class="Bl-tag">
+-  <dt id="help"><a class="permalink" href="#help"><code class="Fl">--help</code></a></dt>
+-  <dd>Print this help message</dd>
+-  <dt id="version"><a class="permalink" href="#version"><code class="Fl">--version</code></a></dt>
+-  <dd>Print version information</dd>
+-  <dt id="o"><a class="permalink" href="#o"><code class="Fl">-o</code></a>,
+-    <code class="Fl">--output=FILENAME</code></dt>
+-  <dd>Output file for the decompiled file, by default use stdout</dd>
+-  <dt id="enable-exceptions"><a class="permalink" href="#enable-exceptions"><code class="Fl">--enable-exceptions</code></a></dt>
+-  <dd>Enable Experimental exception handling</dd>
+-  <dt id="disable-mutable-globals"><a class="permalink" href="#disable-mutable-globals"><code class="Fl">--disable-mutable-globals</code></a></dt>
+-  <dd>Disable Import/export mutable globals</dd>
+-  <dt id="disable-saturating-float-to-int"><a class="permalink" href="#disable-saturating-float-to-int"><code class="Fl">--disable-saturating-float-to-int</code></a></dt>
+-  <dd>Disable Saturating float-to-int operators</dd>
+-  <dt id="disable-sign-extension"><a class="permalink" href="#disable-sign-extension"><code class="Fl">--disable-sign-extension</code></a></dt>
+-  <dd>Disable Sign-extension operators</dd>
+-  <dt id="disable-simd"><a class="permalink" href="#disable-simd"><code class="Fl">--disable-simd</code></a></dt>
+-  <dd>Disable SIMD support</dd>
+-  <dt id="enable-threads"><a class="permalink" href="#enable-threads"><code class="Fl">--enable-threads</code></a></dt>
+-  <dd>Enable Threading support</dd>
+-  <dt id="enable-function-references"><a class="permalink" href="#enable-function-references"><code class="Fl">--enable-function-references</code></a></dt>
+-  <dd>Enable Typed function references</dd>
+-  <dt id="disable-multi-value"><a class="permalink" href="#disable-multi-value"><code class="Fl">--disable-multi-value</code></a></dt>
+-  <dd>Disable Multi-value</dd>
+-  <dt id="enable-tail-call"><a class="permalink" href="#enable-tail-call"><code class="Fl">--enable-tail-call</code></a></dt>
+-  <dd>Enable Tail-call support</dd>
+-  <dt id="disable-bulk-memory"><a class="permalink" href="#disable-bulk-memory"><code class="Fl">--disable-bulk-memory</code></a></dt>
+-  <dd>Disable Bulk-memory operations</dd>
+-  <dt id="disable-reference-types"><a class="permalink" href="#disable-reference-types"><code class="Fl">--disable-reference-types</code></a></dt>
+-  <dd>Disable Reference types (externref)</dd>
+-  <dt id="enable-annotations"><a class="permalink" href="#enable-annotations"><code class="Fl">--enable-annotations</code></a></dt>
+-  <dd>Enable Custom annotation syntax</dd>
+-  <dt id="enable-code-metadata"><a class="permalink" href="#enable-code-metadata"><code class="Fl">--enable-code-metadata</code></a></dt>
+-  <dd>Enable Code metadata</dd>
+-  <dt id="enable-gc"><a class="permalink" href="#enable-gc"><code class="Fl">--enable-gc</code></a></dt>
+-  <dd>Enable Garbage collection</dd>
+-  <dt id="enable-memory64"><a class="permalink" href="#enable-memory64"><code class="Fl">--enable-memory64</code></a></dt>
+-  <dd>Enable 64-bit memory</dd>
+-  <dt id="enable-multi-memory"><a class="permalink" href="#enable-multi-memory"><code class="Fl">--enable-multi-memory</code></a></dt>
+-  <dd>Enable Multi-memory</dd>
+-  <dt id="enable-extended-const"><a class="permalink" href="#enable-extended-const"><code class="Fl">--enable-extended-const</code></a></dt>
+-  <dd>Enable Extended constant expressions</dd>
+-  <dt id="enable-relaxed-simd"><a class="permalink" href="#enable-relaxed-simd"><code class="Fl">--enable-relaxed-simd</code></a></dt>
+-  <dd>Enable Relaxed SIMD</dd>
+-  <dt id="enable-custom-page-sizes"><a class="permalink" href="#enable-custom-page-sizes"><code class="Fl">--enable-custom-page-sizes</code></a></dt>
+-  <dd>Enable Custom page sizes</dd>
+-  <dt id="enable-compact-imports"><a class="permalink" href="#enable-compact-imports"><code class="Fl">--enable-compact-imports</code></a></dt>
+-  <dd>Enable Compact import section</dd>
+-  <dt id="enable-wide-arithmetic"><a class="permalink" href="#enable-wide-arithmetic"><code class="Fl">--enable-wide-arithmetic</code></a></dt>
+-  <dd>Enable Wide arithmetic</dd>
+-  <dt id="enable-all"><a class="permalink" href="#enable-all"><code class="Fl">--enable-all</code></a></dt>
+-  <dd>Enable all features</dd>
+-</dl>
+-</section>
+-<section class="Sh">
+-<h1 class="Sh" id="EXAMPLES"><a class="permalink" href="#EXAMPLES">EXAMPLES</a></h1>
+-<p class="Pp">parse binary file test.wasm and write text file test.dcmp</p>
+-<p class="Pp"></p>
+-<div class="Bd Bd-indent"><code class="Li">$ wasm-decompile test.wasm -o
+-  test.dcmp</code></div>
+-</section>
+-<section class="Sh">
+-<h1 class="Sh" id="SEE_ALSO"><a class="permalink" href="#SEE_ALSO">SEE
+-  ALSO</a></h1>
+-<p class="Pp"><a class="Xr" href="wasm-interp.1.html">wasm-interp(1)</a>,
+-    <a class="Xr" href="wasm-objdump.1.html">wasm-objdump(1)</a>,
+-    <a class="Xr" href="wasm-stats.1.html">wasm-stats(1)</a>,
+-    <a class="Xr" href="wasm-strip.1.html">wasm-strip(1)</a>,
+-    <a class="Xr" href="wasm-validate.1.html">wasm-validate(1)</a>,
+-    <a class="Xr" href="wasm2c.1.html">wasm2c(1)</a>,
+-    <a class="Xr" href="wasm2wat.1.html">wasm2wat(1)</a>,
+-    <a class="Xr" href="wast2json.1.html">wast2json(1)</a>,
+-    <a class="Xr" href="wat-desugar.1.html">wat-desugar(1)</a>,
+-    <a class="Xr" href="wat2wasm.1.html">wat2wasm(1)</a>,
+-    <a class="Xr" href="spectest-interp.1.html">spectest-interp(1)</a></p>
+-</section>
+-<section class="Sh">
+-<h1 class="Sh" id="BUGS"><a class="permalink" href="#BUGS">BUGS</a></h1>
+-<p class="Pp">If you find a bug, please report it at
+-  <br/>
+-  <a class="Lk" href="https://github.com/WebAssembly/wabt/issues">https://github.com/WebAssembly/wabt/issues</a>.</p>
+-</section>
+-</div>
+-<table class="foot">
+-  <tr>
+-    <td class="foot-date">June 19, 2026</td>
+-    <td class="foot-os">Debian</td>
+-  </tr>
+-</table>
+-</body>
+-</html>
+diff --git a/docs/doc/wasm-interp.1.html b/docs/doc/wasm-interp.1.html
+index b6349f07febed98052035042cc301405485af088..89d2be7bc1c22195be76efcc60c848737207cb7f 100644
+--- a/docs/doc/wasm-interp.1.html
++++ b/docs/doc/wasm-interp.1.html
+@@ -154,8 +154,7 @@ parse test.wasm, run specific exported function by name with argument
+ <section class="Sh">
+ <h1 class="Sh" id="SEE_ALSO"><a class="permalink" href="#SEE_ALSO">SEE
+   ALSO</a></h1>
+-<p class="Pp"><a class="Xr" href="wasm-decompile.1.html">wasm-decompile(1)</a>,
+-    <a class="Xr" href="wasm-objdump.1.html">wasm-objdump(1)</a>,
++<p class="Pp"><a class="Xr" href="wasm-objdump.1.html">wasm-objdump(1)</a>,
+     <a class="Xr" href="wasm-stats.1.html">wasm-stats(1)</a>,
+     <a class="Xr" href="wasm-strip.1.html">wasm-strip(1)</a>,
+     <a class="Xr" href="wasm-validate.1.html">wasm-validate(1)</a>,
+@@ -175,7 +174,7 @@ parse test.wasm, run specific exported function by name with argument
+ </div>
+ <table class="foot">
+   <tr>
+-    <td class="foot-date">June 19, 2026</td>
++    <td class="foot-date">June 22, 2026</td>
+     <td class="foot-os">Debian</td>
+   </tr>
+ </table>
+diff --git a/docs/doc/wasm-objdump.1.html b/docs/doc/wasm-objdump.1.html
+index 80937cb8db92149b885847acc5cf62ce74c6143a..a7a255506f0ad194923b916eaf6cb9b7dd52bb62 100644
+--- a/docs/doc/wasm-objdump.1.html
++++ b/docs/doc/wasm-objdump.1.html
+@@ -79,8 +79,7 @@
+ <section class="Sh">
+ <h1 class="Sh" id="SEE_ALSO"><a class="permalink" href="#SEE_ALSO">SEE
+   ALSO</a></h1>
+-<p class="Pp"><a class="Xr" href="wasm-decompile.1.html">wasm-decompile(1)</a>,
+-    <a class="Xr" href="wasm-interp.1.html">wasm-interp(1)</a>,
++<p class="Pp"><a class="Xr" href="wasm-interp.1.html">wasm-interp(1)</a>,
+     <a class="Xr" href="wasm-stats.1.html">wasm-stats(1)</a>,
+     <a class="Xr" href="wasm-strip.1.html">wasm-strip(1)</a>,
+     <a class="Xr" href="wasm-validate.1.html">wasm-validate(1)</a>,
+@@ -100,7 +99,7 @@
+ </div>
+ <table class="foot">
+   <tr>
+-    <td class="foot-date">June 19, 2026</td>
++    <td class="foot-date">June 22, 2026</td>
+     <td class="foot-os">Debian</td>
+   </tr>
+ </table>
+diff --git a/docs/doc/wasm-stats.1.html b/docs/doc/wasm-stats.1.html
+index f1fb69fa7b160981ff4876a5bfaad4948076673c..093e30bc42b6d04949437a6a52cf73ca9cac9c1d 100644
+--- a/docs/doc/wasm-stats.1.html
++++ b/docs/doc/wasm-stats.1.html
+@@ -115,8 +115,7 @@
+ <section class="Sh">
+ <h1 class="Sh" id="SEE_ALSO"><a class="permalink" href="#SEE_ALSO">SEE
+   ALSO</a></h1>
+-<p class="Pp"><a class="Xr" href="wasm-decompile.1.html">wasm-decompile(1)</a>,
+-    <a class="Xr" href="wasm-interp.1.html">wasm-interp(1)</a>,
++<p class="Pp"><a class="Xr" href="wasm-interp.1.html">wasm-interp(1)</a>,
+     <a class="Xr" href="wasm-objdump.1.html">wasm-objdump(1)</a>,
+     <a class="Xr" href="wasm-strip.1.html">wasm-strip(1)</a>,
+     <a class="Xr" href="wasm-validate.1.html">wasm-validate(1)</a>,
+@@ -136,7 +135,7 @@
+ </div>
+ <table class="foot">
+   <tr>
+-    <td class="foot-date">June 19, 2026</td>
++    <td class="foot-date">June 22, 2026</td>
+     <td class="foot-os">Debian</td>
+   </tr>
+ </table>
+diff --git a/docs/doc/wasm-strip.1.html b/docs/doc/wasm-strip.1.html
+index d9a944da87f999bd33a2d3c7a5d59d0230b451a8..622149c5e75dd4e792127cc7aeefaaf8a7e437ac 100644
+--- a/docs/doc/wasm-strip.1.html
++++ b/docs/doc/wasm-strip.1.html
+@@ -66,8 +66,7 @@
+ <section class="Sh">
+ <h1 class="Sh" id="SEE_ALSO"><a class="permalink" href="#SEE_ALSO">SEE
+   ALSO</a></h1>
+-<p class="Pp"><a class="Xr" href="wasm-decompile.1.html">wasm-decompile(1)</a>,
+-    <a class="Xr" href="wasm-interp.1.html">wasm-interp(1)</a>,
++<p class="Pp"><a class="Xr" href="wasm-interp.1.html">wasm-interp(1)</a>,
+     <a class="Xr" href="wasm-objdump.1.html">wasm-objdump(1)</a>,
+     <a class="Xr" href="wasm-stats.1.html">wasm-stats(1)</a>,
+     <a class="Xr" href="wasm-validate.1.html">wasm-validate(1)</a>,
+@@ -87,7 +86,7 @@
+ </div>
+ <table class="foot">
+   <tr>
+-    <td class="foot-date">June 19, 2026</td>
++    <td class="foot-date">June 22, 2026</td>
+     <td class="foot-os">Debian</td>
+   </tr>
+ </table>
+diff --git a/docs/doc/wasm-validate.1.html b/docs/doc/wasm-validate.1.html
+index e353b8e733cb7156e87a7a68a6c603694d3a55c3..eef00f50816cdbb4207cabb4ca7f494820dc1029 100644
+--- a/docs/doc/wasm-validate.1.html
++++ b/docs/doc/wasm-validate.1.html
+@@ -110,8 +110,7 @@
+ <section class="Sh">
+ <h1 class="Sh" id="SEE_ALSO"><a class="permalink" href="#SEE_ALSO">SEE
+   ALSO</a></h1>
+-<p class="Pp"><a class="Xr" href="wasm-decompile.1.html">wasm-decompile(1)</a>,
+-    <a class="Xr" href="wasm-interp.1.html">wasm-interp(1)</a>,
++<p class="Pp"><a class="Xr" href="wasm-interp.1.html">wasm-interp(1)</a>,
+     <a class="Xr" href="wasm-objdump.1.html">wasm-objdump(1)</a>,
+     <a class="Xr" href="wasm-stats.1.html">wasm-stats(1)</a>,
+     <a class="Xr" href="wasm-strip.1.html">wasm-strip(1)</a>,
+@@ -131,7 +130,7 @@
+ </div>
+ <table class="foot">
+   <tr>
+-    <td class="foot-date">June 19, 2026</td>
++    <td class="foot-date">June 22, 2026</td>
+     <td class="foot-os">Debian</td>
+   </tr>
+ </table>
+diff --git a/docs/doc/wasm2c.1.html b/docs/doc/wasm2c.1.html
+index 6e1a059e486cbe5575618accdab3eaa40df5af98..c71adb61767fb8e21fb7f9b95b1726d58e2ec5d8 100644
+--- a/docs/doc/wasm2c.1.html
++++ b/docs/doc/wasm2c.1.html
+@@ -123,8 +123,7 @@ parse test.wasm, write test.c and test.h, but ignore the debug names, if any
+ <section class="Sh">
+ <h1 class="Sh" id="SEE_ALSO"><a class="permalink" href="#SEE_ALSO">SEE
+   ALSO</a></h1>
+-<p class="Pp"><a class="Xr" href="wasm-decompile.1.html">wasm-decompile(1)</a>,
+-    <a class="Xr" href="wasm-interp.1.html">wasm-interp(1)</a>,
++<p class="Pp"><a class="Xr" href="wasm-interp.1.html">wasm-interp(1)</a>,
+     <a class="Xr" href="wasm-objdump.1.html">wasm-objdump(1)</a>,
+     <a class="Xr" href="wasm-stats.1.html">wasm-stats(1)</a>,
+     <a class="Xr" href="wasm-strip.1.html">wasm-strip(1)</a>,
+@@ -144,7 +143,7 @@ parse test.wasm, write test.c and test.h, but ignore the debug names, if any
+ </div>
+ <table class="foot">
+   <tr>
+-    <td class="foot-date">June 19, 2026</td>
++    <td class="foot-date">June 22, 2026</td>
+     <td class="foot-os">Debian</td>
+   </tr>
+ </table>
+diff --git a/docs/doc/wasm2wat.1.html b/docs/doc/wasm2wat.1.html
+index 92a0d66dd5105a23cd18117e6f7d6c674571220f..ec3fd42c1b2d3ddaaeee2c4b177dfa789fbf9ac0 100644
+--- a/docs/doc/wasm2wat.1.html
++++ b/docs/doc/wasm2wat.1.html
+@@ -129,8 +129,7 @@ parse test.wasm, write test.wat, but ignore the debug names, if any
+ <section class="Sh">
+ <h1 class="Sh" id="SEE_ALSO"><a class="permalink" href="#SEE_ALSO">SEE
+   ALSO</a></h1>
+-<p class="Pp"><a class="Xr" href="wasm-decompile.1.html">wasm-decompile(1)</a>,
+-    <a class="Xr" href="wasm-interp.1.html">wasm-interp(1)</a>,
++<p class="Pp"><a class="Xr" href="wasm-interp.1.html">wasm-interp(1)</a>,
+     <a class="Xr" href="wasm-objdump.1.html">wasm-objdump(1)</a>,
+     <a class="Xr" href="wasm-stats.1.html">wasm-stats(1)</a>,
+     <a class="Xr" href="wasm-strip.1.html">wasm-strip(1)</a>,
+@@ -150,7 +149,7 @@ parse test.wasm, write test.wat, but ignore the debug names, if any
+ </div>
+ <table class="foot">
+   <tr>
+-    <td class="foot-date">June 19, 2026</td>
++    <td class="foot-date">June 22, 2026</td>
+     <td class="foot-os">Debian</td>
+   </tr>
+ </table>
+diff --git a/docs/doc/wast2json.1.html b/docs/doc/wast2json.1.html
+index a1515116be18798364429f60b1e69e5e8fbb5a29..ebe69ac2b2f2a345b7cf83fa9d3df3cd43a58dac 100644
+--- a/docs/doc/wast2json.1.html
++++ b/docs/doc/wast2json.1.html
+@@ -121,8 +121,7 @@
+ <section class="Sh">
+ <h1 class="Sh" id="SEE_ALSO"><a class="permalink" href="#SEE_ALSO">SEE
+   ALSO</a></h1>
+-<p class="Pp"><a class="Xr" href="wasm-decompile.1.html">wasm-decompile(1)</a>,
+-    <a class="Xr" href="wasm-interp.1.html">wasm-interp(1)</a>,
++<p class="Pp"><a class="Xr" href="wasm-interp.1.html">wasm-interp(1)</a>,
+     <a class="Xr" href="wasm-objdump.1.html">wasm-objdump(1)</a>,
+     <a class="Xr" href="wasm-stats.1.html">wasm-stats(1)</a>,
+     <a class="Xr" href="wasm-strip.1.html">wasm-strip(1)</a>,
+@@ -142,7 +141,7 @@
+ </div>
+ <table class="foot">
+   <tr>
+-    <td class="foot-date">June 19, 2026</td>
++    <td class="foot-date">June 22, 2026</td>
+     <td class="foot-os">Debian</td>
+   </tr>
+ </table>
+diff --git a/docs/doc/wat-desugar.1.html b/docs/doc/wat-desugar.1.html
+index 9fef8bed521ab5609103676baa575122879e7991..8254da3dda656244574557fda5248de7ad946b07 100644
+--- a/docs/doc/wat-desugar.1.html
++++ b/docs/doc/wat-desugar.1.html
+@@ -123,8 +123,7 @@ generate names for indexed variables
+ <section class="Sh">
+ <h1 class="Sh" id="SEE_ALSO"><a class="permalink" href="#SEE_ALSO">SEE
+   ALSO</a></h1>
+-<p class="Pp"><a class="Xr" href="wasm-decompile.1.html">wasm-decompile(1)</a>,
+-    <a class="Xr" href="wasm-interp.1.html">wasm-interp(1)</a>,
++<p class="Pp"><a class="Xr" href="wasm-interp.1.html">wasm-interp(1)</a>,
+     <a class="Xr" href="wasm-objdump.1.html">wasm-objdump(1)</a>,
+     <a class="Xr" href="wasm-stats.1.html">wasm-stats(1)</a>,
+     <a class="Xr" href="wasm-strip.1.html">wasm-strip(1)</a>,
+@@ -144,7 +143,7 @@ generate names for indexed variables
+ </div>
+ <table class="foot">
+   <tr>
+-    <td class="foot-date">June 19, 2026</td>
++    <td class="foot-date">June 22, 2026</td>
+     <td class="foot-os">Debian</td>
+   </tr>
+ </table>
+diff --git a/docs/doc/wat2wasm.1.html b/docs/doc/wat2wasm.1.html
+index 6a959ec4796aca10927baf4dc2ddf2cfd5c7d491..cbce392f283d2c30cbe901aacb812827cfab9f0c 100644
+--- a/docs/doc/wat2wasm.1.html
++++ b/docs/doc/wat2wasm.1.html
+@@ -131,8 +131,7 @@ parse spec-test.wast, and write verbose output to stdout (including the meaning
+ <section class="Sh">
+ <h1 class="Sh" id="SEE_ALSO"><a class="permalink" href="#SEE_ALSO">SEE
+   ALSO</a></h1>
+-<p class="Pp"><a class="Xr" href="wasm-decompile.1.html">wasm-decompile(1)</a>,
+-    <a class="Xr" href="wasm-interp.1.html">wasm-interp(1)</a>,
++<p class="Pp"><a class="Xr" href="wasm-interp.1.html">wasm-interp(1)</a>,
+     <a class="Xr" href="wasm-objdump.1.html">wasm-objdump(1)</a>,
+     <a class="Xr" href="wasm-stats.1.html">wasm-stats(1)</a>,
+     <a class="Xr" href="wasm-strip.1.html">wasm-strip(1)</a>,
+@@ -152,7 +151,7 @@ parse spec-test.wast, and write verbose output to stdout (including the meaning
+ </div>
+ <table class="foot">
+   <tr>
+-    <td class="foot-date">June 19, 2026</td>
++    <td class="foot-date">June 22, 2026</td>
+     <td class="foot-os">Debian</td>
+   </tr>
+ </table>
+diff --git a/include/wabt/decompiler-ast.h b/include/wabt/decompiler-ast.h
+deleted file mode 100644
+index 33cc26c1131574aabef9f044444c480652dcf2ad..0000000000000000000000000000000000000000
+--- a/include/wabt/decompiler-ast.h
++++ /dev/null
+@@ -1,406 +0,0 @@
+-/*
+- * Copyright 2016 WebAssembly Community Group participants
+- *
+- * Licensed under the Apache License, Version 2.0 (the "License");
+- * you may not use this file except in compliance with the License.
+- * You may obtain a copy of the License at
+- *
+- *     http://www.apache.org/licenses/LICENSE-2.0
+- *
+- * Unless required by applicable law or agreed to in writing, software
+- * distributed under the License is distributed on an "AS IS" BASIS,
+- * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+- * See the License for the specific language governing permissions and
+- * limitations under the License.
+- */
+-
+-#ifndef WABT_DECOMPILER_AST_H_
+-#define WABT_DECOMPILER_AST_H_
+-
+-#include "wabt/cast.h"
+-#include "wabt/generate-names.h"
+-#include "wabt/ir-util.h"
+-#include "wabt/ir.h"
+-
+-#include <map>
+-
+-namespace wabt {
+-
+-enum class NodeType {
+-  Uninitialized,
+-  FlushToVars,
+-  FlushedVar,
+-  Statements,
+-  EndReturn,
+-  Decl,
+-  DeclInit,
+-  Expr
+-};
+-
+-// The AST we're going to convert the standard IR into.
+-struct Node {
+-  NodeType ntype;
+-  ExprType etype;  // Only if ntype == Expr.
+-  const Expr* e;
+-  std::vector<Node> children;
+-  // Node specific annotations.
+-  union {
+-    struct {
+-      Index var_start, var_count;  // FlushedVar/FlushToVars
+-    };
+-    const Var* var;  // Decl/DeclInit.
+-    LabelType lt;    // br/br_if target.
+-  } u;
+-
+-  Node() : ntype(NodeType::Uninitialized), etype(ExprType::Nop), e(nullptr) {}
+-  Node(NodeType ntype, ExprType etype, const Expr* e, const Var* v)
+-      : ntype(ntype), etype(etype), e(e) {
+-    u.var = v;
+-  }
+-
+-  // This value should really never be copied, only moved.
+-  Node(const Node& rhs) = delete;
+-  Node& operator=(const Node& rhs) = delete;
+-
+-  Node(Node&& rhs) { *this = std::move(rhs); }
+-  Node& operator=(Node&& rhs) {
+-    ntype = rhs.ntype;
+-    // Reset ntype to avoid moved from values still being used.
+-    rhs.ntype = NodeType::Uninitialized;
+-    etype = rhs.etype;
+-    rhs.etype = ExprType::Nop;
+-    e = rhs.e;
+-    std::swap(children, rhs.children);
+-    u = rhs.u;
+-    return *this;
+-  }
+-};
+-
+-struct AST {
+-  AST(ModuleContext& mc, const Func* f) : mc(mc), f(f) {
+-    if (f) {
+-      mc.BeginFunc(*f);
+-      for (Index i = 0; i < f->GetNumParams(); i++) {
+-        auto name = "$" + IndexToAlphaName(i);
+-        vars_defined.insert({name, {0, false}});
+-      }
+-    }
+-  }
+-
+-  ~AST() {
+-    if (f) {
+-      mc.EndFunc();
+-    }
+-  }
+-
+-  // Create a new node, take nargs existing nodes on the exp stack as children.
+-  Node& InsertNode(NodeType ntype, ExprType etype, const Expr* e, Index nargs) {
+-    assert(exp_stack.size() >= nargs);
+-    Node n{ntype, etype, e, nullptr};
+-    n.children.reserve(nargs);
+-    std::move(exp_stack.end() - nargs, exp_stack.end(),
+-              std::back_inserter(n.children));
+-    exp_stack.erase(exp_stack.end() - nargs, exp_stack.end());
+-    exp_stack.push_back(std::move(n));
+-    return exp_stack.back();
+-  }
+-
+-  template <ExprType T>
+-  void PreDecl(const VarExpr<T>& ve) {
+-    // FIXME: this is slow, and would be better to avoid in callers.
+-    // See https://github.com/WebAssembly/wabt/issues/1565
+-    // And https://github.com/WebAssembly/wabt/issues/1665
+-    for (auto& n : predecls) {
+-      if (n.u.var->name() == ve.var.name()) {
+-        return;
+-      }
+-    }
+-    predecls.emplace_back(NodeType::Decl, ExprType::Nop, nullptr, &ve.var);
+-  }
+-
+-  template <ExprType T>
+-  void Get(const VarExpr<T>& ve, bool local) {
+-    if (local) {
+-      auto ret = vars_defined.insert({ve.var.name(), {cur_block_id, false}});
+-      if (ret.second) {
+-        // Use before def, may happen since locals are guaranteed 0.
+-        PreDecl(ve);
+-      } else if (blocks_closed[ret.first->second.block_id]) {
+-        // This is a use of a variable that was defined in a block that has
+-        // already ended. This happens rarely, but we should cater for this
+-        // case by lifting it to the top scope.
+-        PreDecl(ve);
+-      }
+-    }
+-    InsertNode(NodeType::Expr, T, &ve, 0);
+-  }
+-
+-  template <ExprType T>
+-  void Set(const VarExpr<T>& ve, bool local) {
+-    // Seen this var before?
+-    if (local &&
+-        vars_defined.insert({ve.var.name(), {cur_block_id, false}}).second) {
+-      if (value_stack_depth == 1) {
+-        // Top level, declare it here.
+-        InsertNode(NodeType::DeclInit, ExprType::Nop, nullptr, 1).u.var =
+-            &ve.var;
+-        return;
+-      } else {
+-        // Inside exp, better leave it as assignment exp and lift the decl out.
+-        PreDecl(ve);
+-      }
+-    }
+-    InsertNode(NodeType::Expr, T, &ve, 1);
+-  }
+-
+-  template <ExprType T>
+-  void Block(const BlockExprBase<T>& be, LabelType label) {
+-    mc.BeginBlock(label, be.block);
+-    Construct(be.block.exprs, be.block.decl.GetNumResults(),
+-              be.block.decl.GetNumParams(), false);
+-    mc.EndBlock();
+-    InsertNode(NodeType::Expr, T, &be, 1);
+-  }
+-
+-  void Construct(const Expr& e) {
+-    auto arity = mc.GetExprArity(e);
+-    switch (e.type()) {
+-      case ExprType::LocalGet: {
+-        Get(*cast<LocalGetExpr>(&e), true);
+-        return;
+-      }
+-      case ExprType::GlobalGet: {
+-        Get(*cast<GlobalGetExpr>(&e), false);
+-        return;
+-      }
+-      case ExprType::LocalSet: {
+-        Set(*cast<LocalSetExpr>(&e), true);
+-        return;
+-      }
+-      case ExprType::GlobalSet: {
+-        Set(*cast<GlobalSetExpr>(&e), false);
+-        return;
+-      }
+-      case ExprType::LocalTee: {
+-        auto& lt = *cast<LocalTeeExpr>(&e);
+-        Set(lt, true);
+-        if (value_stack_depth == 1) {  // Tee is the only thing on there.
+-          Get(lt, true);               // Now Set + Get instead.
+-        } else {
+-          // Things are above us on the stack so the Tee can't be eliminated.
+-          // The Set makes this work as a Tee when consumed by a parent.
+-        }
+-        return;
+-      }
+-      case ExprType::If: {
+-        auto ife = cast<IfExpr>(&e);
+-        value_stack_depth--;  // Condition.
+-        mc.BeginBlock(LabelType::Block, ife->true_);
+-        Construct(ife->true_.exprs, ife->true_.decl.GetNumResults(),
+-                  ife->true_.decl.GetNumParams(), false);
+-        if (!ife->false_.empty()) {
+-          Construct(ife->false_, ife->true_.decl.GetNumResults(),
+-                    ife->true_.decl.GetNumParams(), false);
+-        }
+-        mc.EndBlock();
+-        value_stack_depth++;  // Put Condition back.
+-        InsertNode(NodeType::Expr, ExprType::If, &e,
+-                   ife->false_.empty() ? 2 : 3);
+-        return;
+-      }
+-      case ExprType::Block: {
+-        Block(*cast<BlockExpr>(&e), LabelType::Block);
+-        return;
+-      }
+-      case ExprType::Loop: {
+-        Block(*cast<LoopExpr>(&e), LabelType::Loop);
+-        return;
+-      }
+-      case ExprType::Br: {
+-        InsertNode(NodeType::Expr, ExprType::Br, &e, 0).u.lt =
+-            mc.GetLabel(cast<BrExpr>(&e)->var)->label_type;
+-        return;
+-      }
+-      case ExprType::BrIf: {
+-        InsertNode(NodeType::Expr, ExprType::BrIf, &e, 1).u.lt =
+-            mc.GetLabel(cast<BrIfExpr>(&e)->var)->label_type;
+-        return;
+-      }
+-      case ExprType::BrTable: {
+-        InsertNode(NodeType::Expr, ExprType::BrTable, &e, 1).u.lt =
+-            mc.GetLabel(cast<BrTableExpr>(&e)->default_target)->label_type;
+-        return;
+-      }
+-      default: {
+-        InsertNode(NodeType::Expr, e.type(), &e, arity.nargs);
+-        return;
+-      }
+-    }
+-  }
+-
+-  void Construct(const ExprList& es,
+-                 Index nresults,
+-                 Index nparams,
+-                 bool is_function_body) {
+-    block_stack.push_back(cur_block_id);
+-    cur_block_id = blocks_closed.size();
+-    blocks_closed.push_back(false);
+-    auto start = exp_stack.size();
+-    int value_stack_depth_start = value_stack_depth - nparams;
+-    auto value_stack_in_variables = value_stack_depth;
+-    bool unreachable = false;
+-    for (auto& e : es) {
+-      Construct(e);
+-      auto arity = mc.GetExprArity(e);
+-      value_stack_depth -= arity.nargs;
+-      value_stack_in_variables =
+-          std::min(value_stack_in_variables, value_stack_depth);
+-      unreachable = unreachable || arity.unreachable;
+-      assert(unreachable || value_stack_depth >= value_stack_depth_start);
+-      value_stack_depth += arity.nreturns;
+-      // We maintain the invariant that a value_stack_depth of N is represented
+-      // by the last N exp_stack items (each of which returning exactly 1
+-      // value), all exp_stack items before it return void ("statements").
+-      // In particular for the wasm stack:
+-      // - The values between 0 and value_stack_depth_start are part of the
+-      //   parent block, and not touched here.
+-      // - The values from there up to value_stack_in_variables are variables
+-      //   to be used, representing previous statements that flushed the
+-      //   stack into variables.
+-      // - Values on top of that up to value_stack_depth are exps returning
+-      //   a single value.
+-      // The code below maintains the above invariants. With this in place
+-      // code "falls into place" the way you expect it.
+-      if (arity.nreturns != 1) {
+-        auto num_vars = value_stack_in_variables - value_stack_depth_start;
+-        auto num_vals = value_stack_depth - value_stack_in_variables;
+-        auto GenFlushVars = [&](int nargs) {
+-          auto& ftv =
+-              InsertNode(NodeType::FlushToVars, ExprType::Nop, nullptr, nargs);
+-          ftv.u.var_start = flushed_vars;
+-          ftv.u.var_count = num_vals;
+-        };
+-        auto MoveStatementsBelowVars = [&](size_t amount) {
+-          std::rotate(exp_stack.end() - num_vars - amount,
+-                      exp_stack.end() - amount, exp_stack.end());
+-        };
+-        auto GenFlushedVars = [&]() {
+-          // Re-generate these values as vars.
+-          for (int i = 0; i < num_vals; i++) {
+-            auto& fv =
+-                InsertNode(NodeType::FlushedVar, ExprType::Nop, nullptr, 0);
+-            fv.u.var_start = flushed_vars++;
+-            fv.u.var_count = 1;
+-          }
+-        };
+-        if (arity.nreturns == 0 &&
+-            value_stack_depth > value_stack_depth_start) {
+-          // We have a void item on top of the exp_stack, so we must "lift" the
+-          // previous values around it.
+-          // We track what part of the stack is in variables to avoid doing
+-          // this unnecessarily.
+-          if (num_vals > 0) {
+-            // We have actual new values that need lifting.
+-            // This puts the part of the stack that wasn't already a variable
+-            // (before the current void exp) into a FlushToVars.
+-            auto void_exp = std::move(exp_stack.back());
+-            exp_stack.pop_back();
+-            GenFlushVars(num_vals);
+-            exp_stack.push_back(std::move(void_exp));
+-            // Put this flush statement + void statement before any
+-            // existing variables.
+-            MoveStatementsBelowVars(2);
+-            // Now re-generate these values after the void exp as vars.
+-            GenFlushedVars();
+-          } else {
+-            // We have existing variables that need lifting, but no need to
+-            // create them anew.
+-            std::rotate(exp_stack.end() - num_vars - 1, exp_stack.end() - 1,
+-                        exp_stack.end());
+-          }
+-          value_stack_in_variables = value_stack_depth;
+-        } else if (arity.nreturns > 1) {
+-          // Multivalue: we flush the stack also.
+-          // Number of other non-variable values that may be present:
+-          assert(num_vals >= static_cast<int>(arity.nreturns));
+-          // Flush multi-value exp + others.
+-          GenFlushVars(num_vals - arity.nreturns + 1);
+-          // Put this flush statement before any existing variables.
+-          MoveStatementsBelowVars(1);
+-          GenFlushedVars();
+-          value_stack_in_variables = value_stack_depth;
+-        }
+-      } else {
+-        // Special optimisation: for constant instructions, we can mark these
+-        // as if they were variables, so they can be re-ordered for free with
+-        // the above code, without needing new variables!
+-        // TODO: this would be nice to also do for local.get and maybe others,
+-        // though that needs a way to ensure there's no local.set in between
+-        // when they get lifted, so complicates matters a bit.
+-        if (e.type() == ExprType::Const &&
+-            value_stack_in_variables == value_stack_depth - 1) {
+-          value_stack_in_variables++;
+-        }
+-      }
+-    }
+-    assert(unreachable || value_stack_depth - value_stack_depth_start ==
+-                              static_cast<int>(nresults));
+-    // Undo any changes to value_stack_depth, since parent takes care of arity
+-    // changes.
+-    value_stack_depth = value_stack_depth_start;
+-    auto end = exp_stack.size();
+-    assert(end >= start);
+-    if (is_function_body) {
+-      if (!exp_stack.empty()) {
+-        if (exp_stack.back().etype == ExprType::Return) {
+-          if (exp_stack.back().children.empty()) {
+-            // Return statement at the end of a void function.
+-            exp_stack.pop_back();
+-          }
+-        } else if (nresults) {
+-          // Combine nresults into a return statement, for when this is used as
+-          // a function body.
+-          // TODO: if this is some other kind of block and >1 value is being
+-          // returned, probably need some kind of syntax to make that clearer.
+-          InsertNode(NodeType::EndReturn, ExprType::Nop, nullptr, nresults);
+-        }
+-      }
+-      // TODO: these predecls are always at top level, but in the case of
+-      // use inside an exp, it be nice to do it in the current block. Can't
+-      // do that for predecls that are "out if scope" however.
+-      std::move(predecls.begin(), predecls.end(),
+-                std::back_inserter(exp_stack));
+-      std::rotate(exp_stack.begin(), exp_stack.end() - predecls.size(),
+-                  exp_stack.end());
+-      predecls.clear();
+-    }
+-    end = exp_stack.size();
+-    assert(end >= start);
+-    auto size = end - start;
+-    if (size != 1) {
+-      InsertNode(NodeType::Statements, ExprType::Nop, nullptr, size);
+-    }
+-    blocks_closed[cur_block_id] = true;
+-    cur_block_id = block_stack.back();
+-    block_stack.pop_back();
+-  }
+-
+-  ModuleContext& mc;
+-  std::vector<Node> exp_stack;
+-  std::vector<Node> predecls;
+-  const Func* f;
+-  int value_stack_depth = 0;
+-  struct Variable {
+-    size_t block_id;
+-    bool defined;
+-  };
+-  std::map<std::string, Variable> vars_defined;
+-  Index flushed_vars = 0;
+-  size_t cur_block_id = 0;
+-  std::vector<size_t> block_stack;
+-  std::vector<bool> blocks_closed;
+-};
+-
+-}  // namespace wabt
+-
+-#endif  // WABT_DECOMPILER_AST_H_
+diff --git a/include/wabt/decompiler-ls.h b/include/wabt/decompiler-ls.h
+deleted file mode 100644
+index c2612fa32a199a103d2093d3ecd3d90cb78e6eaf..0000000000000000000000000000000000000000
+--- a/include/wabt/decompiler-ls.h
++++ /dev/null
+@@ -1,267 +0,0 @@
+-/*
+- * Copyright 2019 WebAssembly Community Group participants
+- *
+- * Licensed under the Apache License, Version 2.0 (the "License");
+- * you may not use this file except in compliance with the License.
+- * You may obtain a copy of the License at
+- *
+- *     http://www.apache.org/licenses/LICENSE-2.0
+- *
+- * Unless required by applicable law or agreed to in writing, software
+- * distributed under the License is distributed on an "AS IS" BASIS,
+- * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+- * See the License for the specific language governing permissions and
+- * limitations under the License.
+- */
+-
+-#ifndef WABT_DECOMPILER_LS_H_
+-#define WABT_DECOMPILER_LS_H_
+-
+-#include "wabt/decompiler-ast.h"
+-#include "wabt/string-util.h"
+-
+-#include <map>
+-
+-namespace wabt {
+-
+-// Names starting with "u" are unsigned, the rest are "signed or doesn't matter"
+-inline const char* GetDecompTypeName(Type t) {
+-  switch (t) {
+-    case Type::I8: return "byte";
+-    case Type::I8U: return "ubyte";
+-    case Type::I16: return "short";
+-    case Type::I16U: return "ushort";
+-    case Type::I32: return "int";
+-    case Type::I32U: return "uint";
+-    case Type::I64: return "long";
+-    case Type::F32: return "float";
+-    case Type::F64: return "double";
+-    case Type::V128: return "simd";
+-    case Type::Func: return "func";
+-    case Type::FuncRef: return "funcref";
+-    case Type::ExternRef: return "externref";
+-    case Type::Void: return "void";
+-    default: return "ILLEGAL";
+-  }
+-}
+-
+-inline Type GetMemoryType(Type operand_type, Opcode opc) {
+-  // TODO: something something SIMD.
+-  // TODO: this loses information of the type it is read into.
+-  // That may well not be the biggest deal since that is usually obvious
+-  // from context, if not, we should probably represent that as a cast around
+-  // the access, since it should not be part of the field type.
+-  if (operand_type == Type::I32 || operand_type == Type::I64) {
+-    auto name = std::string_view(opc.GetName());
+-    // FIXME: change into a new column in opcode.def instead?
+-    auto is_unsigned = name.substr(name.size() - 2) == "_u";
+-    switch (opc.GetMemorySize()) {
+-      case 1: return is_unsigned ? Type::I8U : Type::I8;
+-      case 2: return is_unsigned ? Type::I16U : Type::I16;
+-      case 4: return is_unsigned ? Type::I32U : Type::I32;
+-    }
+-  }
+-  return operand_type;
+-}
+-
+-// Track all loads and stores inside a single function, to be able to detect
+-// struct layouts we can use to annotate variables with, to make code more
+-// readable.
+-struct LoadStoreTracking {
+-  struct LSAccess {
+-    Address byte_size = 0;
+-    Type type = Type::Any;
+-    Address align = 0;
+-    uint32_t idx = 0;
+-    bool is_uniform = true;
+-  };
+-
+-  struct LSVar {
+-    std::map<uint64_t, LSAccess> accesses;
+-    bool struct_layout = true;
+-    Type same_type = Type::Any;
+-    Address same_align = kInvalidAddress;
+-    Opcode last_opc;
+-  };
+-
+-  void Track(const Node& n) {
+-    for (auto& c : n.children) {
+-      Track(c);
+-    }
+-    switch (n.etype) {
+-      case ExprType::Load: {
+-        auto& le = *cast<LoadExpr>(n.e);
+-        LoadStore(le.offset, le.opcode, le.opcode.GetResultType(), le.align,
+-                  n.children[0]);
+-        break;
+-      }
+-      case ExprType::Store: {
+-        auto& se = *cast<StoreExpr>(n.e);
+-        LoadStore(se.offset, se.opcode, se.opcode.GetParamType2(), se.align,
+-                  n.children[0]);
+-        break;
+-      }
+-      default:
+-        break;
+-    }
+-  }
+-
+-  const std::string AddrExpName(const Node& addr_exp) const {
+-    // TODO: expand this to more kinds of address expressions.
+-    switch (addr_exp.etype) {
+-      case ExprType::LocalGet:
+-        return cast<LocalGetExpr>(addr_exp.e)->var.name();
+-        break;
+-      case ExprType::LocalTee:
+-        return cast<LocalTeeExpr>(addr_exp.e)->var.name();
+-        break;
+-      default:
+-        return "";
+-    }
+-  }
+-
+-  void LoadStore(uint64_t offset,
+-                 Opcode opc,
+-                 Type type,
+-                 Address align,
+-                 const Node& addr_exp) {
+-    auto byte_size = opc.GetMemorySize();
+-    type = GetMemoryType(type, opc);
+-    // We want to associate memory ops of a certain offset & size as being
+-    // relative to a uniquely identifiable pointer, such as a local.
+-    auto name = AddrExpName(addr_exp);
+-    if (name.empty()) {
+-      return;
+-    }
+-    auto& var = vars[name];
+-    auto& access = var.accesses[offset];
+-    // Check if previous access at this offset (if any) is of same size
+-    // and type (see Checklayouts below).
+-    if (access.byte_size && ((access.byte_size != byte_size) ||
+-                             (access.type != type) || (access.align != align)))
+-      access.is_uniform = false;
+-    // Also exclude weird alignment accesses from structs.
+-    if (!opc.IsNaturallyAligned(align))
+-      access.is_uniform = false;
+-    access.byte_size = byte_size;
+-    access.type = type;
+-    access.align = align;
+-    // Additionally, check if all accesses are to the same type, so
+-    // if layout check fails, we can at least declare it as pointer to
+-    // a type.
+-    if ((var.same_type == type || var.same_type == Type::Any) &&
+-        (var.same_align == align || var.same_align == kInvalidAddress)) {
+-      var.same_type = type;
+-      var.same_align = align;
+-      var.last_opc = opc;
+-    } else {
+-      var.same_type = Type::Void;
+-      var.same_align = kInvalidAddress;
+-    }
+-  }
+-
+-  void CheckLayouts() {
+-    // Here we check if the set of accesses we have collected form a sequence
+-    // we could declare as a struct, meaning they are properly aligned,
+-    // contiguous, and have no overlaps between different types and sizes.
+-    // We do this because an int access of size 2 at offset 0 followed by
+-    // a float access of size 4 at offset 4 can compactly represented as a
+-    // struct { short, float }, whereas something that reads from overlapping
+-    // or discontinuous offsets would need a more complicated syntax that
+-    // involves explicit offsets.
+-    // We assume that the bulk of memory accesses are of this very regular kind,
+-    // so we choose not to even emit struct layouts for irregular ones,
+-    // given that they are rare and confusing, and thus do not benefit from
+-    // being represented as if they were structs.
+-    for (auto& var : vars) {
+-      if (var.second.accesses.size() == 1) {
+-        // If we have just one access, this is better represented as a pointer
+-        // than a struct.
+-        var.second.struct_layout = false;
+-        continue;
+-      }
+-      uint64_t cur_offset = 0;
+-      uint32_t idx = 0;
+-      for (auto& access : var.second.accesses) {
+-        access.second.idx = idx++;
+-        if (!access.second.is_uniform) {
+-          var.second.struct_layout = false;
+-          break;
+-        }
+-        // Align to next access: all elements are expected to be aligned to
+-        // a memory address thats a multiple of their own size.
+-        auto mask = static_cast<uint64_t>(access.second.byte_size - 1);
+-        cur_offset = (cur_offset + mask) & ~mask;
+-        if (cur_offset != access.first) {
+-          var.second.struct_layout = false;
+-          break;
+-        }
+-        cur_offset += access.second.byte_size;
+-      }
+-    }
+-  }
+-
+-  std::string IdxToName(uint32_t idx) const {
+-    return IndexToAlphaName(idx);  // TODO: more descriptive names?
+-  }
+-
+-  std::string GenAlign(Address align, Opcode opc) const {
+-    return opc.IsNaturallyAligned(align) ? "" : cat("@", std::to_string(align));
+-  }
+-
+-  std::string GenTypeDecl(const std::string& name) const {
+-    auto it = vars.find(name);
+-    if (it == vars.end()) {
+-      return "";
+-    }
+-    if (it->second.struct_layout) {
+-      std::string s = "{ ";
+-      for (auto& access : it->second.accesses) {
+-        if (access.second.idx) {
+-          s += ", ";
+-        }
+-        s += IdxToName(access.second.idx);
+-        s += ':';
+-        s += GetDecompTypeName(access.second.type);
+-      }
+-      s += " }";
+-      return s;
+-    }
+-    // We don't have a struct layout, or the struct has just one field,
+-    // so maybe we can just declare it as a pointer to one type?
+-    if (it->second.same_type != Type::Void) {
+-      return cat(GetDecompTypeName(it->second.same_type), "_ptr",
+-                 GenAlign(it->second.same_align, it->second.last_opc));
+-    }
+-    return "";
+-  }
+-
+-  std::string GenAccess(uint64_t offset, const Node& addr_exp) const {
+-    auto name = AddrExpName(addr_exp);
+-    if (name.empty()) {
+-      return "";
+-    }
+-    auto it = vars.find(name);
+-    if (it == vars.end()) {
+-      return "";
+-    }
+-    if (it->second.struct_layout) {
+-      auto ait = it->second.accesses.find(offset);
+-      assert(ait != it->second.accesses.end());
+-      return IdxToName(ait->second.idx);
+-    }
+-    // Not a struct, see if it is a typed pointer.
+-    if (it->second.same_type != Type::Void) {
+-      return "*";
+-    }
+-    return "";
+-  }
+-
+-  void Clear() { vars.clear(); }
+-
+-  std::map<std::string, LSVar> vars;
+-};
+-
+-}  // namespace wabt
+-
+-#endif  // WABT_DECOMPILER_LS_H_
+diff --git a/include/wabt/decompiler-naming.h b/include/wabt/decompiler-naming.h
+deleted file mode 100644
+index 12c40e04fcab5b22a29eda20b8cfc3ae8e5d8339..0000000000000000000000000000000000000000
+--- a/include/wabt/decompiler-naming.h
++++ /dev/null
+@@ -1,205 +0,0 @@
+-/*
+- * Copyright 2019 WebAssembly Community Group participants
+- *
+- * Licensed under the Apache License, Version 2.0 (the "License");
+- * you may not use this file except in compliance with the License.
+- * You may obtain a copy of the License at
+- *
+- *     http://www.apache.org/licenses/LICENSE-2.0
+- *
+- * Unless required by applicable law or agreed to in writing, software
+- * distributed under the License is distributed on an "AS IS" BASIS,
+- * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+- * See the License for the specific language governing permissions and
+- * limitations under the License.
+- */
+-
+-#ifndef WABT_DECOMPILER_NAMING_H_
+-#define WABT_DECOMPILER_NAMING_H_
+-
+-#include "wabt/decompiler-ast.h"
+-
+-#include <set>
+-
+-namespace wabt {
+-
+-inline void RenameToIdentifier(std::string& name,
+-                               Index i,
+-                               BindingHash& bh,
+-                               const std::set<std::string_view>* filter) {
+-  // Filter out non-identifier characters, and try to reduce the size of
+-  // gigantic C++ signature names.
+-  std::string s;
+-  size_t nesting = 0;
+-  size_t read = 0;
+-  size_t word_start = 0;
+-  for (auto c : name) {
+-    read++;
+-    // We most certainly don't want to parse the entirety of C++ signatures,
+-    // but these names are sometimes several lines long, so would be great
+-    // to trim down. One quick way to do that is to remove anything between
+-    // nested (), which usually means the parameter list.
+-    if (c == '(') {
+-      nesting++;
+-    }
+-    if (c == ')') {
+-      nesting--;
+-    }
+-    if (nesting) {
+-      continue;
+-    }
+-    if (!isalnum(static_cast<unsigned char>(c))) {
+-      c = '_';
+-    }
+-    if (c == '_') {
+-      if (s.empty()) {
+-        continue;  // Skip leading.
+-      }
+-      if (s.back() == '_') {
+-        continue;  // Consecutive.
+-      }
+-    }
+-    s += c;
+-    if (filter && (c == '_' || read == name.size())) {
+-      // We found a "word" inside a snake_case identifier.
+-      auto word_end = s.size();
+-      if (c == '_') {
+-        word_end--;
+-      }
+-      assert(word_end > word_start);
+-      auto word =
+-          std::string_view(s.c_str() + word_start, word_end - word_start);
+-      if (filter->find(word) != filter->end()) {
+-        s.resize(word_start);
+-      }
+-      word_start = s.size();
+-    }
+-  }
+-  if (!s.empty() && s.back() == '_') {
+-    s.pop_back();  // Trailing.
+-  }
+-  // If after all this culling, we're still gigantic (STL identifier can
+-  // easily be hundreds of chars in size), just cut the identifier
+-  // down, it will be disambiguated below, if needed.
+-  const size_t max_identifier_length = 100;
+-  if (s.size() > max_identifier_length) {
+-    s.resize(max_identifier_length);
+-  }
+-  if (s.empty()) {
+-    s = "__empty";
+-  }
+-  // Remove original binding first, such that it doesn't match with our
+-  // new name.
+-  bh.erase(name);
+-  // Find a unique name.
+-  Index disambiguator = 0;
+-  auto base_len = s.size();
+-  for (;;) {
+-    if (bh.count(s) == 0) {
+-      break;
+-    }
+-    disambiguator++;
+-    s.resize(base_len);
+-    s += '_';
+-    s += std::to_string(disambiguator);
+-  }
+-  // Replace name in bindings.
+-  name = s;
+-  bh.emplace(s, Binding(i));
+-}
+-
+-template <typename T>
+-void RenameToIdentifiers(std::vector<T*>& things,
+-                         BindingHash& bh,
+-                         const std::set<std::string_view>* filter) {
+-  Index i = 0;
+-  for (auto thing : things) {
+-    RenameToIdentifier(thing->name, i++, bh, filter);
+-  }
+-}
+-
+-enum {
+-  // This a bit arbitrary, change at will.
+-  min_content_identifier_size = 7,
+-  max_content_identifier_size = 30
+-};
+-
+-void RenameToContents(std::vector<DataSegment*>& segs, BindingHash& bh) {
+-  std::string s;
+-  for (auto seg : segs) {
+-    if (seg->name.substr(0, 2) != "d_") {
+-      // This segment was named explicitly by a symbol.
+-      // FIXME: this is not a great check, a symbol could start with d_.
+-      continue;
+-    }
+-    s = "d_";
+-    for (auto c : seg->data) {
+-      if (isalnum(c) || c == '_') {
+-        s += static_cast<char>(c);
+-      }
+-      if (s.size() >= max_content_identifier_size) {
+-        // We truncate any very long names, since those make for hard to
+-        // format output. They can be somewhat long though, since data segment
+-        // references tend to not occur that often.
+-        break;
+-      }
+-    }
+-    if (s.size() < min_content_identifier_size) {
+-      // It is useful to have a minimum, since if there few printable characters
+-      // in a data section, that is probably a sign of binary, and those few
+-      // characters are not going to be very significant.
+-      continue;
+-    }
+-    // We could do the same disambiguition as RenameToIdentifier and
+-    // GenerateNames do, but if we come up with a clashing name here it is
+-    // likely a sign of not very meaningful binary data, so it is easier to
+-    // just keep the original generated name in that case.
+-    if (bh.count(s) != 0) {
+-      continue;
+-    }
+-    // Remove original entry.
+-    bh.erase(seg->name);
+-    seg->name = s;
+-    bh.emplace(s, Binding(static_cast<Index>(&seg - &segs[0])));
+-  }
+-}
+-
+-// Function names may contain arbitrary C++ syntax, so we want to
+-// filter those to look like identifiers. A function name may be set
+-// by a name section (applied in ReadBinaryIr, called before this function)
+-// or by an export (applied by GenerateNames, called before this function),
+-// to both the Func and func_bindings.
+-// Those names then further perculate down the IR in ApplyNames (called after
+-// this function).
+-// To not have to add too many decompiler-specific code into those systems
+-// (using a callback??) we instead rename everything here.
+-// Also do data section renaming here.
+-void RenameAll(Module& module) {
+-  // We also filter common C++ keywords/STL idents that make for huge
+-  // identifiers.
+-  // FIXME: this can obviously give bad results if the input is not C++..
+-  std::set<std::string_view> filter = {
+-      {"const"},    {"std"},   {"allocator"}, {"char"},  {"basic"},
+-      {"traits"},   {"wchar"}, {"t"},         {"void"},  {"int"},
+-      {"unsigned"}, {"2"},     {"cxxabiv1"},  {"short"}, {"4096ul"},
+-  };
+-  RenameToIdentifiers(module.funcs, module.func_bindings, &filter);
+-  // Also do this for some other kinds of names, but without the keyword
+-  // substitution.
+-  RenameToIdentifiers(module.globals, module.global_bindings, nullptr);
+-  RenameToIdentifiers(module.tables, module.table_bindings, nullptr);
+-  RenameToIdentifiers(module.tags, module.tag_bindings, nullptr);
+-  RenameToIdentifiers(module.exports, module.export_bindings, nullptr);
+-  RenameToIdentifiers(module.types, module.type_bindings, nullptr);
+-  RenameToIdentifiers(module.memories, module.memory_bindings, nullptr);
+-  RenameToIdentifiers(module.data_segments, module.data_segment_bindings,
+-                      nullptr);
+-  RenameToIdentifiers(module.elem_segments, module.elem_segment_bindings,
+-                      nullptr);
+-  // Special purpose naming for data segments.
+-  RenameToContents(module.data_segments, module.data_segment_bindings);
+-}
+-
+-}  // namespace wabt
+-
+-#endif  // WABT_DECOMPILER_NAMING_H_
+diff --git a/include/wabt/decompiler.h b/include/wabt/decompiler.h
+deleted file mode 100644
+index 375a4b0371399b922598d7dcfaa520a2ad4b2f93..0000000000000000000000000000000000000000
+--- a/include/wabt/decompiler.h
++++ /dev/null
+@@ -1,35 +0,0 @@
+-/*
+- * Copyright 2016 WebAssembly Community Group participants
+- *
+- * Licensed under the Apache License, Version 2.0 (the "License");
+- * you may not use this file except in compliance with the License.
+- * You may obtain a copy of the License at
+- *
+- *     http://www.apache.org/licenses/LICENSE-2.0
+- *
+- * Unless required by applicable law or agreed to in writing, software
+- * distributed under the License is distributed on an "AS IS" BASIS,
+- * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+- * See the License for the specific language governing permissions and
+- * limitations under the License.
+- */
+-
+-#ifndef WABT_DECOMPILER_H_
+-#define WABT_DECOMPILER_H_
+-
+-#include "wabt/common.h"
+-
+-namespace wabt {
+-
+-struct Module;
+-class Stream;
+-
+-struct DecompileOptions {};
+-
+-void RenameAll(Module&);
+-
+-std::string Decompile(const Module&, const DecompileOptions&);
+-
+-}  // namespace wabt
+-
+-#endif /* WABT_DECOMPILER_H_ */
+diff --git a/man/spectest-interp.1 b/man/spectest-interp.1
+index 230bdfb40a76eb6438571eaef9dff69da206c429..032856ef1cf7bb86f2b787039961c6b0c339be91 100644
+--- a/man/spectest-interp.1
++++ b/man/spectest-interp.1
+@@ -74,7 +74,6 @@ parse test.json and run the spec tests
+ .Pp
+ .Dl $ spectest-interp test.json
+ .Sh SEE ALSO
+-.Xr wasm-decompile 1 ,
+ .Xr wasm-interp 1 ,
+ .Xr wasm-objdump 1 ,
+ .Xr wasm-stats 1 ,
+diff --git a/man/wasm-decompile.1 b/man/wasm-decompile.1
+deleted file mode 100644
+index 0177543ab8ade467812888ca6edb58b80ba4eac0..0000000000000000000000000000000000000000
+--- a/man/wasm-decompile.1
++++ /dev/null
+@@ -1,87 +0,0 @@
+-.Dd $Mdocdate$
+-.Dt WABT 1
+-.Os
+-.Sh NAME
+-.Nm wasm-decompile
+-.Nd 
+-.Sh SYNOPSIS
+-.Nm wasm-decompile
+-.Op options
+-.Ar filename
+-.Sh DESCRIPTION
+-.Nm
+-Read a file in the WebAssembly binary format, and convert it to  a decompiled text file.
+-.Pp
+-The options are as follows:
+-.Bl -tag -width Ds
+-.It Fl Fl help
+-Print this help message
+-.It Fl Fl version
+-Print version information
+-.It Fl o , Fl Fl output=FILENAME
+-Output file for the decompiled file, by default use stdout
+-.It Fl Fl enable-exceptions
+-Enable Experimental exception handling
+-.It Fl Fl disable-mutable-globals
+-Disable Import/export mutable globals
+-.It Fl Fl disable-saturating-float-to-int
+-Disable Saturating float-to-int operators
+-.It Fl Fl disable-sign-extension
+-Disable Sign-extension operators
+-.It Fl Fl disable-simd
+-Disable SIMD support
+-.It Fl Fl enable-threads
+-Enable Threading support
+-.It Fl Fl enable-function-references
+-Enable Typed function references
+-.It Fl Fl disable-multi-value
+-Disable Multi-value
+-.It Fl Fl enable-tail-call
+-Enable Tail-call support
+-.It Fl Fl disable-bulk-memory
+-Disable Bulk-memory operations
+-.It Fl Fl disable-reference-types
+-Disable Reference types (externref)
+-.It Fl Fl enable-annotations
+-Enable Custom annotation syntax
+-.It Fl Fl enable-code-metadata
+-Enable Code metadata
+-.It Fl Fl enable-gc
+-Enable Garbage collection
+-.It Fl Fl enable-memory64
+-Enable 64-bit memory
+-.It Fl Fl enable-multi-memory
+-Enable Multi-memory
+-.It Fl Fl enable-extended-const
+-Enable Extended constant expressions
+-.It Fl Fl enable-relaxed-simd
+-Enable Relaxed SIMD
+-.It Fl Fl enable-custom-page-sizes
+-Enable Custom page sizes
+-.It Fl Fl enable-compact-imports
+-Enable Compact import section
+-.It Fl Fl enable-wide-arithmetic
+-Enable Wide arithmetic
+-.It Fl Fl enable-all
+-Enable all features
+-.El
+-.Sh EXAMPLES
+-parse binary file test.wasm and write text file test.dcmp
+-.Pp
+-.Dl $ wasm-decompile test.wasm -o test.dcmp
+-.Sh SEE ALSO
+-.Xr wasm-interp 1 ,
+-.Xr wasm-objdump 1 ,
+-.Xr wasm-stats 1 ,
+-.Xr wasm-strip 1 ,
+-.Xr wasm-validate 1 ,
+-.Xr wasm2c 1 ,
+-.Xr wasm2wat 1 ,
+-.Xr wast2json 1 ,
+-.Xr wat-desugar 1 ,
+-.Xr wat2wasm 1 ,
+-.Xr spectest-interp 1 
+-.Sh BUGS
+-If you find a bug, please report it at
+-.br
+-.Lk https://github.com/WebAssembly/wabt/issues .
+diff --git a/man/wasm-interp.1 b/man/wasm-interp.1
+index 3735c76c4ecfff4e8340010b61d781871c347753..6858e29b60eb4d6590c95d123bef2c91ca7e6c2b 100644
+--- a/man/wasm-interp.1
++++ b/man/wasm-interp.1
+@@ -104,7 +104,6 @@ parse test.wasm, run specific exported function by name with argument
+ .Pp
+ .Dl $ wasm-interp test.wasm -r "func_sum" -a "i32:8" -a "i32:5"
+ .Sh SEE ALSO
+-.Xr wasm-decompile 1 ,
+ .Xr wasm-objdump 1 ,
+ .Xr wasm-stats 1 ,
+ .Xr wasm-strip 1 ,
+diff --git a/man/wasm-objdump.1 b/man/wasm-objdump.1
+index b8a5db60436695285a2af16a10772b251b88bcf8..dda94af5d339bfd6187769ce3dab0845f2339c7b 100644
+--- a/man/wasm-objdump.1
++++ b/man/wasm-objdump.1
+@@ -38,7 +38,6 @@ Show relocations inline with disassembly
+ .Pp
+ .Dl $ wasm-objdump test.wasm
+ .Sh SEE ALSO
+-.Xr wasm-decompile 1 ,
+ .Xr wasm-interp 1 ,
+ .Xr wasm-stats 1 ,
+ .Xr wasm-strip 1 ,
+diff --git a/man/wasm-stats.1 b/man/wasm-stats.1
+index 21754ab904374c46875b52dae9f0f349f2754e8d..ae248ff272dd1eff2181c4bffa65deb884bb5b66 100644
+--- a/man/wasm-stats.1
++++ b/man/wasm-stats.1
+@@ -74,7 +74,6 @@ parse binary file test.wasm and write opcode dist file test.dist
+ .Pp
+ .Dl $ wasm-stats test.wasm -o test.dist
+ .Sh SEE ALSO
+-.Xr wasm-decompile 1 ,
+ .Xr wasm-interp 1 ,
+ .Xr wasm-objdump 1 ,
+ .Xr wasm-strip 1 ,
+diff --git a/man/wasm-strip.1 b/man/wasm-strip.1
+index 7fb045bad64ed8e6ceacabaa55f1e23df3f8310c..32f233b93e16dd40b5052fc33f056cbc364586a2 100644
+--- a/man/wasm-strip.1
++++ b/man/wasm-strip.1
+@@ -28,7 +28,6 @@ Remove all custom sections from test.wasm
+ .Pp
+ .Dl $ wasm-strip test.wasm
+ .Sh SEE ALSO
+-.Xr wasm-decompile 1 ,
+ .Xr wasm-interp 1 ,
+ .Xr wasm-objdump 1 ,
+ .Xr wasm-stats 1 ,
+diff --git a/man/wasm-validate.1 b/man/wasm-validate.1
+index 0d9461850c4531d58c1b5eb355e4f512fe985436..242a4309335ca1bbbbfe776990f36663ffed3ee1 100644
+--- a/man/wasm-validate.1
++++ b/man/wasm-validate.1
+@@ -72,7 +72,6 @@ validate binary file test.wasm
+ .Pp
+ .Dl $ wasm-validate test.wasm
+ .Sh SEE ALSO
+-.Xr wasm-decompile 1 ,
+ .Xr wasm-interp 1 ,
+ .Xr wasm-objdump 1 ,
+ .Xr wasm-stats 1 ,
+diff --git a/man/wasm2c.1 b/man/wasm2c.1
+index 6374837f2904dbce5c29abbfd535144fa48867ac..e31a47d172cda74d90a537422b0f2ce1a52151fc 100644
+--- a/man/wasm2c.1
++++ b/man/wasm2c.1
+@@ -79,7 +79,6 @@ parse test.wasm, write test.c and test.h, but ignore the debug names, if any
+ .Pp
+ .Dl $ wasm2c test.wasm --no-debug-names -o test.c
+ .Sh SEE ALSO
+-.Xr wasm-decompile 1 ,
+ .Xr wasm-interp 1 ,
+ .Xr wasm-objdump 1 ,
+ .Xr wasm-stats 1 ,
+diff --git a/man/wasm2wat.1 b/man/wasm2wat.1
+index 555242d438d89f535985685c0aab29c51a01375b..f56ca79185bca2e214e87f634d7c73f0d37fc7e5 100644
+--- a/man/wasm2wat.1
++++ b/man/wasm2wat.1
+@@ -87,7 +87,6 @@ parse test.wasm, write test.wat, but ignore the debug names, if any
+ .Pp
+ .Dl $ wasm2wat test.wasm --no-debug-names -o test.wat
+ .Sh SEE ALSO
+-.Xr wasm-decompile 1 ,
+ .Xr wasm-interp 1 ,
+ .Xr wasm-objdump 1 ,
+ .Xr wasm-stats 1 ,
+diff --git a/man/wast2json.1 b/man/wast2json.1
+index a7cc28cbbe4fba528396db1f30d15b090f886194..6fc6b1fd6cebb739b796f0eb9ea1204efb02a44a 100644
+--- a/man/wast2json.1
++++ b/man/wast2json.1
+@@ -79,7 +79,6 @@ written to spec-test.0.wasm, spec-test.1.wasm, etc.
+ .Pp
+ .Dl $ wast2json spec-test.wast -o spec-test.json
+ .Sh SEE ALSO
+-.Xr wasm-decompile 1 ,
+ .Xr wasm-interp 1 ,
+ .Xr wasm-objdump 1 ,
+ .Xr wasm-stats 1 ,
+diff --git a/man/wat-desugar.1 b/man/wat-desugar.1
+index 381ef780ce640c3f801b9da1e5ba155546262d71..65d3559f3fbf1019127608975b117d3a466292b8 100644
+--- a/man/wat-desugar.1
++++ b/man/wat-desugar.1
+@@ -82,7 +82,6 @@ generate names for indexed variables
+ .Pp
+ .Dl $ wat-desugar --generate-names test.wat
+ .Sh SEE ALSO
+-.Xr wasm-decompile 1 ,
+ .Xr wasm-interp 1 ,
+ .Xr wasm-objdump 1 ,
+ .Xr wasm-stats 1 ,
+diff --git a/man/wat2wasm.1 b/man/wat2wasm.1
+index 5b4cdb1f10e4051b5641707229415e4d6f9335b9..8797b75d15fe69bcf8f8ffe5397abf1b60686b35 100644
+--- a/man/wat2wasm.1
++++ b/man/wat2wasm.1
+@@ -87,7 +87,6 @@ the meaning of every byte)
+ .Pp
+ .Dl $ wat2wasm spec-test.wast -v
+ .Sh SEE ALSO
+-.Xr wasm-decompile 1 ,
+ .Xr wasm-interp 1 ,
+ .Xr wasm-objdump 1 ,
+ .Xr wasm-stats 1 ,
+diff --git a/scripts/help2man.lua b/scripts/help2man.lua
+index 56f75a8368fde4442c2480fdf71f1ab3b17af900..44a730e9ef1e59107e80b670a540648202f31f0e 100644
+--- a/scripts/help2man.lua
++++ b/scripts/help2man.lua
+@@ -2,7 +2,7 @@
+ 
+ local format_br = '\n.br\n'
+ local tools = {
+-	"wasm-decompile",	"wasm-interp",	"wasm-objdump",	"wasm-stats",
++	"wasm-interp",	"wasm-objdump",	"wasm-stats",
+ 	"wasm-strip",	"wasm-validate",	"wasm2c",	"wasm2wat",
+ 	"wast2json",	"wat-desugar",	"wat2wasm",	"spectest-interp"
+ }
+diff --git a/src/decompiler.cc b/src/decompiler.cc
+deleted file mode 100644
+index 3aa59da3e9c9fe66e101bf789634170e6d321ba3..0000000000000000000000000000000000000000
+--- a/src/decompiler.cc
++++ /dev/null
+@@ -1,874 +0,0 @@
+-/*
+- * Copyright 2019 WebAssembly Community Group participants
+- *
+- * Licensed under the Apache License, Version 2.0 (the "License");
+- * you may not use this file except in compliance with the License.
+- * You may obtain a copy of the License at
+- *
+- *     http://www.apache.org/licenses/LICENSE-2.0
+- *
+- * Unless required by applicable law or agreed to in writing, software
+- * distributed under the License is distributed on an "AS IS" BASIS,
+- * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+- * See the License for the specific language governing permissions and
+- * limitations under the License.
+- */
+-
+-#include "wabt/decompiler.h"
+-
+-#include "wabt/decompiler-ast.h"
+-#include "wabt/decompiler-ls.h"
+-#include "wabt/decompiler-naming.h"
+-
+-#include "wabt/stream.h"
+-
+-#define WABT_TRACING 0
+-#include "wabt/tracing.h"
+-
+-#include <inttypes.h>
+-
+-namespace wabt {
+-
+-struct Decompiler {
+-  Decompiler(const Module& module, const DecompileOptions& options)
+-      : mc(module), options(options) {}
+-
+-  // Sorted such that "greater precedence" is also the bigger enum val.
+-  enum Precedence {
+-    // Low precedence.
+-    None,      // precedence doesn't matter, since never nested.
+-    Assign,    // =
+-    OtherBin,  // min
+-    Bit,       // & |
+-    Equal,     // == != < > >= <=
+-    Shift,     // << >>
+-    Add,       // + -
+-    Multiply,  // * / %
+-    If,        // if{}
+-    Indexing,  // []
+-    Atomic,    // (), a, 1, a()
+-    // High precedence.
+-  };
+-
+-  // Anything besides these will get parentheses if used with equal precedence,
+-  // for clarity.
+-  bool Associative(Precedence p) {
+-    return p == Precedence::Add || p == Precedence::Multiply;
+-  }
+-
+-  struct Value {
+-    std::vector<std::string> v;
+-    // Lazily add bracketing only if the parent requires it.
+-    // This is the precedence level of this value, for example, if this
+-    // precedence is Add, and the parent is Multiply, bracketing is needed,
+-    // but not if it is the reverse.
+-    Precedence precedence;
+-
+-    Value(std::vector<std::string>&& v, Precedence p) : v(v), precedence(p) {}
+-
+-    size_t width() {
+-      size_t w = 0;
+-      for (auto& s : v) {
+-        w = std::max(w, s.size());
+-      }
+-      return w;
+-    }
+-
+-    // This value should really never be copied, only moved.
+-    Value(Value&& rhs) = default;
+-    Value(const Value& rhs) = delete;
+-    Value& operator=(Value&& rhs) = default;
+-    Value& operator=(const Value& rhs) = delete;
+-  };
+-
+-  std::string to_string(double d) {
+-    auto s = std::to_string(d);
+-    // Remove redundant trailing '0's that to_string produces.
+-    while (s.size() > 2 && s.back() == '0' && s[s.size() - 2] != '.')
+-      s.pop_back();
+-    return s;
+-  }
+-
+-  std::string Indent(size_t amount) { return std::string(amount, ' '); }
+-
+-  std::string OpcodeToToken(Opcode opcode) {
+-    std::string s = opcode.GetDecomp();
+-    std::replace(s.begin(), s.end(), '.', '_');
+-    return s;
+-  }
+-
+-  void IndentValue(Value& val, size_t amount, std::string_view first_indent) {
+-    auto indent = Indent(amount);
+-    for (auto& stat : val.v) {
+-      auto is = (&stat != &val.v[0] || first_indent.empty())
+-                    ? std::string_view(indent)
+-                    : first_indent;
+-      stat.insert(0, is.data(), is.size());
+-    }
+-  }
+-
+-  Value WrapChild(Value& child,
+-                  std::string_view prefix,
+-                  std::string_view postfix,
+-                  Precedence precedence) {
+-    auto width = prefix.size() + postfix.size() + child.width();
+-    auto& v = child.v;
+-    if (width < target_exp_width ||
+-        (prefix.size() <= indent_amount && postfix.size() <= indent_amount)) {
+-      if (v.size() == 1) {
+-        // Fits in a single line.
+-        v[0].insert(0, prefix.data(), prefix.size());
+-        v[0].append(postfix.data(), postfix.size());
+-      } else {
+-        // Multiline, but with prefix on same line.
+-        IndentValue(child, prefix.size(), prefix);
+-        v.back().append(postfix.data(), postfix.size());
+-      }
+-    } else {
+-      // Multiline with prefix on its own line.
+-      IndentValue(child, indent_amount, {});
+-      v.insert(v.begin(), std::string(prefix));
+-      v.back().append(postfix.data(), postfix.size());
+-    }
+-    child.precedence = precedence;
+-    return std::move(child);
+-  }
+-
+-  void BracketIfNeeded(Value& val, Precedence parent_precedence) {
+-    if (parent_precedence < val.precedence ||
+-        (parent_precedence == val.precedence &&
+-         Associative(parent_precedence))) {
+-      return;
+-    }
+-    val = WrapChild(val, "(", ")", Precedence::Atomic);
+-  }
+-
+-  Value WrapBinary(std::vector<Value>& args,
+-                   std::string_view infix,
+-                   bool indent_right,
+-                   Precedence precedence) {
+-    assert(args.size() == 2);
+-    auto& left = args[0];
+-    auto& right = args[1];
+-    BracketIfNeeded(left, precedence);
+-    BracketIfNeeded(right, precedence);
+-    auto width = infix.size() + left.width() + right.width() + 2;
+-    if (width < target_exp_width && left.v.size() == 1 && right.v.size() == 1) {
+-      return Value{{cat(left.v[0], " ", infix, " ", right.v[0])}, precedence};
+-    } else {
+-      Value bin{{}, precedence};
+-      std::move(left.v.begin(), left.v.end(), std::back_inserter(bin.v));
+-      bin.v.back().append(" ", 1);
+-      bin.v.back().append(infix.data(), infix.size());
+-      if (indent_right) {
+-        IndentValue(right, indent_amount, {});
+-      }
+-      std::move(right.v.begin(), right.v.end(), std::back_inserter(bin.v));
+-      return bin;
+-    }
+-  }
+-
+-  Value WrapNAry(std::vector<Value>& args,
+-                 std::string_view prefix,
+-                 std::string_view postfix,
+-                 Precedence precedence) {
+-    size_t total_width = 0;
+-    size_t max_width = 0;
+-    bool multiline = false;
+-    for (auto& child : args) {
+-      auto w = child.width();
+-      max_width = std::max(max_width, w);
+-      total_width += w;
+-      multiline = multiline || child.v.size() > 1;
+-    }
+-    if (!multiline &&
+-        (total_width + prefix.size() + postfix.size() < target_exp_width ||
+-         args.empty())) {
+-      // Single line.
+-      auto s = std::string(prefix);
+-      for (auto& child : args) {
+-        if (&child != &args[0])
+-          s += ", ";
+-        s += child.v[0];
+-      }
+-      s += postfix;
+-      return Value{{std::move(s)}, precedence};
+-    } else {
+-      // Multi-line.
+-      Value ml{{}, precedence};
+-      auto ident_with_name = max_width + prefix.size() < target_exp_width;
+-      size_t i = 0;
+-      for (auto& child : args) {
+-        IndentValue(child, ident_with_name ? prefix.size() : indent_amount,
+-                    !i && ident_with_name ? prefix : std::string_view{});
+-        if (i < args.size() - 1) {
+-          child.v.back() += ",";
+-        }
+-        std::move(child.v.begin(), child.v.end(), std::back_inserter(ml.v));
+-        i++;
+-      }
+-      if (!ident_with_name) {
+-        ml.v.insert(ml.v.begin(), std::string(prefix));
+-      }
+-      ml.v.back() += postfix;
+-      return ml;
+-    }
+-  }
+-
+-  std::string_view VarName(std::string_view name) {
+-    assert(!name.empty());
+-    return name[0] == '$' ? name.substr(1) : name;
+-  }
+-
+-  // A branch that targets the function's implicit outermost label is left as
+-  // an index by the name-resolution passes (there is no block label to use),
+-  // so it must not be routed through Var::name(). Such a branch leaves the
+-  // function, i.e. it is a return.
+-  std::string BranchTarget(const Var& var, LabelType lt) {
+-    if (!var.is_name())
+-      return "return";
+-    return cat(lt == LabelType::Loop ? "continue " : "goto ",
+-               VarName(var.name()));
+-  }
+-
+-  template <ExprType T>
+-  Value Get(const VarExpr<T>& ve) {
+-    return Value{{std::string(VarName(ve.var.name()))}, Precedence::Atomic};
+-  }
+-
+-  template <ExprType T>
+-  Value Set(Value& child, const VarExpr<T>& ve) {
+-    return WrapChild(child, VarName(ve.var.name()) + " = ", "",
+-                     Precedence::Assign);
+-  }
+-
+-  std::string TempVarName(Index n) {
+-    // FIXME: this needs much better variable naming. Problem is, the code
+-    // in generate-names.cc has allready run, its dictionaries deleted, so it
+-    // is not easy to integrate with it.
+-    return "t" + std::to_string(n);
+-  }
+-
+-  std::string LocalDecl(const std::string& name, Type t) {
+-    auto struc = lst.GenTypeDecl(name);
+-    return cat(VarName(name), ":",
+-               struc.empty() ? GetDecompTypeName(t) : struc);
+-  }
+-
+-  bool ConstIntVal(const Expr* e, uint64_t& dest) {
+-    dest = 0;
+-    if (!e || e->type() != ExprType::Const) {
+-      return false;
+-    }
+-    auto& c = cast<ConstExpr>(e)->const_;
+-    if (c.type() != Type::I32 && c.type() != Type::I64) {
+-      return false;
+-    }
+-    dest = c.type() == Type::I32 ? c.u32() : c.u64();
+-    return true;
+-  }
+-
+-  void LoadStore(Value& val,
+-                 const Node& addr_exp,
+-                 uint64_t offset,
+-                 Opcode opc,
+-                 Address align,
+-                 Type op_type) {
+-    bool append_type = true;
+-    auto access = lst.GenAccess(offset, addr_exp);
+-    if (!access.empty()) {
+-      if (access == "*") {
+-        // The variable was declared as a typed pointer, so this access
+-        // doesn't need a type.
+-        append_type = false;
+-      } else {
+-        // We can do this load/store as a struct access.
+-        BracketIfNeeded(val, Precedence::Indexing);
+-        val.v.back() += "." + access;
+-        return;
+-      }
+-    }
+-    // Detect absolute addressing, which we try to turn into references to the
+-    // data section when possible.
+-    uint64_t abs_base;
+-    if (ConstIntVal(addr_exp.e, abs_base)) {
+-      // We don't care what part of the absolute address was stored where,
+-      // 1[0] and 0[1] are the same.
+-      abs_base += offset;
+-      // FIXME: make this less expensive with a binary search or whatever.
+-      for (auto dat : mc.module.data_segments) {
+-        uint64_t dat_base;
+-        if (dat->offset.size() == 1 &&
+-            ConstIntVal(&dat->offset.front(), dat_base) &&
+-            abs_base >= dat_base && abs_base < dat_base + dat->data.size()) {
+-          // We are inside the range of this data segment!
+-          // Turn expression into data_name[index]
+-          val = Value{{dat->name}, Precedence::Atomic};
+-          // The new offset is from the start of the data segment, instead of
+-          // whatever it was.. this may be a different value from both the
+-          // original const and offset!
+-          offset = abs_base - dat_base;
+-        }
+-      }
+-    }
+-    // Do the load/store as a generalized indexing operation.
+-    // The offset is divisible by the alignment in 99.99% of
+-    // cases, but the spec doesn't guarantee it, so we must
+-    // have a backup syntax.
+-    auto index = offset % align == 0
+-                     ? std::to_string(offset / align)
+-                     : cat(std::to_string(offset), "@", std::to_string(align));
+-    // Detect the very common case of (base + (index << 2))[0]:int etc.
+-    // so we can instead do base[index]:int
+-    // TODO: (index << 2) on the left of + occurs also.
+-    // TODO: sadly this does not address cases where the shift amount > align.
+-    // (which happens for arrays of structs or arrays of long (with align=4)).
+-    // TODO: also very common is (v = base + (index << 2))[0]:int
+-    if (addr_exp.etype == ExprType::Binary) {
+-      auto& pe = *cast<BinaryExpr>(addr_exp.e);
+-      auto& shift_exp = addr_exp.children[1];
+-      if (pe.opcode == Opcode::I32Add && shift_exp.etype == ExprType::Binary) {
+-        auto& se = *cast<BinaryExpr>(shift_exp.e);
+-        auto& const_exp = shift_exp.children[1];
+-        if (se.opcode == Opcode::I32Shl && const_exp.etype == ExprType::Const) {
+-          auto& ce = *cast<ConstExpr>(const_exp.e);
+-          if (ce.const_.type() == Type::I32 && ce.const_.u32() < 64 &&
+-              (1ULL << ce.const_.u32()) == align) {
+-            // Pfew, case detected :( Lets re-write this in Haskell.
+-            // TODO: we're decompiling these twice.
+-            // The thing to the left of << is going to be part of the index.
+-            auto ival = DecompileExpr(shift_exp.children[0], &shift_exp);
+-            if (ival.v.size() == 1) {  // Don't bother if huge.
+-              if (offset == 0) {
+-                index = ival.v[0];
+-              } else {
+-                BracketIfNeeded(ival, Precedence::Add);
+-                index = cat(ival.v[0], " + ", index);
+-              }
+-              // We're going to use the thing to the left of + as the new
+-              // base address:
+-              val = DecompileExpr(addr_exp.children[0], &addr_exp);
+-            }
+-          }
+-        }
+-      }
+-    }
+-    BracketIfNeeded(val, Precedence::Indexing);
+-    val.v.back() += cat("[", index, "]");
+-    if (append_type) {
+-      val.v.back() += cat(":", GetDecompTypeName(GetMemoryType(op_type, opc)),
+-                          lst.GenAlign(align, opc));
+-    }
+-    val.precedence = Precedence::Indexing;
+-  }
+-
+-  Value DecompileExpr(const Node& n, const Node* parent) {
+-    std::vector<Value> args;
+-    for (auto& c : n.children) {
+-      args.push_back(DecompileExpr(c, &n));
+-    }
+-    // First deal with the specialized node types.
+-    switch (n.ntype) {
+-      case NodeType::FlushToVars: {
+-        std::string decls = "let ";
+-        for (Index i = 0; i < n.u.var_count; i++) {
+-          if (i) {
+-            decls += ", ";
+-          }
+-          decls += TempVarName(n.u.var_start + i);
+-        }
+-        decls += " = ";
+-        return WrapNAry(args, decls, "", Precedence::Assign);
+-      }
+-      case NodeType::FlushedVar: {
+-        return Value{{TempVarName(n.u.var_start)}, Precedence::Atomic};
+-      }
+-      case NodeType::Statements: {
+-        Value stats{{}, Precedence::None};
+-        for (size_t i = 0; i < n.children.size(); i++) {
+-          auto& s = args[i].v.back();
+-          if (s.back() != '}' && s.back() != ':') {
+-            s += ';';
+-          }
+-          std::move(args[i].v.begin(), args[i].v.end(),
+-                    std::back_inserter(stats.v));
+-        }
+-        return stats;
+-      }
+-      case NodeType::EndReturn: {
+-        return WrapNAry(args, "return ", "", Precedence::None);
+-      }
+-      case NodeType::Decl: {
+-        cur_ast->vars_defined[n.u.var->name()].defined = true;
+-        return Value{{"var " + LocalDecl(std::string(n.u.var->name()),
+-                                         cur_func->GetLocalType(*n.u.var))},
+-                     Precedence::None};
+-      }
+-      case NodeType::DeclInit: {
+-        if (cur_ast->vars_defined[n.u.var->name()].defined) {
+-          // This has already been pre-declared, output as assign.
+-          return WrapChild(args[0], cat(VarName(n.u.var->name()), " = "), "",
+-                           Precedence::None);
+-        } else {
+-          return WrapChild(args[0],
+-                           cat("var ",
+-                               LocalDecl(std::string(n.u.var->name()),
+-                                         cur_func->GetLocalType(*n.u.var)),
+-                               " = "),
+-                           "", Precedence::None);
+-        }
+-      }
+-      case NodeType::Expr:
+-        // We're going to fall thru to the second switch to deal with ExprType.
+-        break;
+-      case NodeType::Uninitialized:
+-        assert(false);
+-        break;
+-    }
+-    // Existing ExprTypes.
+-    switch (n.etype) {
+-      case ExprType::Const: {
+-        auto& c = cast<ConstExpr>(n.e)->const_;
+-        switch (c.type()) {
+-          case Type::I32:
+-            return Value{{std::to_string(static_cast<int32_t>(c.u32()))},
+-                         Precedence::Atomic};
+-          case Type::I64:
+-            return Value{{std::to_string(static_cast<int64_t>(c.u64())) + "L"},
+-                         Precedence::Atomic};
+-          case Type::F32: {
+-            float f = Bitcast<float>(c.f32_bits());
+-            return Value{{to_string(f) + "f"}, Precedence::Atomic};
+-          }
+-          case Type::F64: {
+-            double d = Bitcast<double>(c.f64_bits());
+-            return Value{{to_string(d)}, Precedence::Atomic};
+-          }
+-          case Type::V128:
+-            return Value{{"V128"}, Precedence::Atomic};  // FIXME
+-          default:
+-            WABT_UNREACHABLE;
+-        }
+-      }
+-      case ExprType::LocalGet: {
+-        return Get(*cast<LocalGetExpr>(n.e));
+-      }
+-      case ExprType::GlobalGet: {
+-        return Get(*cast<GlobalGetExpr>(n.e));
+-      }
+-      case ExprType::LocalSet: {
+-        return Set(args[0], *cast<LocalSetExpr>(n.e));
+-      }
+-      case ExprType::GlobalSet: {
+-        return Set(args[0], *cast<GlobalSetExpr>(n.e));
+-      }
+-      case ExprType::LocalTee: {
+-        auto& te = *cast<LocalTeeExpr>(n.e);
+-        return args.empty() ? Get(te) : Set(args[0], te);
+-      }
+-      case ExprType::Binary: {
+-        auto& be = *cast<BinaryExpr>(n.e);
+-        auto opcs = OpcodeToToken(be.opcode);
+-        // TODO: Is this selection better done on Opcode values directly?
+-        // What if new values get added and OtherBin doesn't make sense?
+-        auto prec = Precedence::OtherBin;
+-        if (opcs == "*" || opcs == "/" || opcs == "%") {
+-          prec = Precedence::Multiply;
+-        } else if (opcs == "+" || opcs == "-") {
+-          prec = Precedence::Add;
+-        } else if (opcs == "&" || opcs == "|" || opcs == "^") {
+-          prec = Precedence::Bit;
+-        } else if (opcs == "<<" || opcs == ">>") {
+-          prec = Precedence::Shift;
+-        }
+-        return WrapBinary(args, opcs, false, prec);
+-      }
+-      case ExprType::Compare: {
+-        auto& ce = *cast<CompareExpr>(n.e);
+-        return WrapBinary(args, OpcodeToToken(ce.opcode), false,
+-                          Precedence::Equal);
+-      }
+-      case ExprType::Unary: {
+-        auto& ue = *cast<UnaryExpr>(n.e);
+-        // BracketIfNeeded(stack.back());
+-        // TODO: also version without () depending on precedence.
+-        return WrapChild(args[0], OpcodeToToken(ue.opcode) + "(", ")",
+-                         Precedence::Atomic);
+-      }
+-      case ExprType::Load: {
+-        auto& le = *cast<LoadExpr>(n.e);
+-        LoadStore(args[0], n.children[0], le.offset, le.opcode, le.align,
+-                  le.opcode.GetResultType());
+-        return std::move(args[0]);
+-      }
+-      case ExprType::Store: {
+-        auto& se = *cast<StoreExpr>(n.e);
+-        LoadStore(args[0], n.children[0], se.offset, se.opcode, se.align,
+-                  se.opcode.GetParamType2());
+-        return WrapBinary(args, "=", true, Precedence::Assign);
+-      }
+-      case ExprType::If: {
+-        auto ife = cast<IfExpr>(n.e);
+-        Value* elsep = nullptr;
+-        if (!ife->false_.empty()) {
+-          elsep = &args[2];
+-        }
+-        auto& thenp = args[1];
+-        auto& ifs = args[0];
+-        bool multiline = ifs.v.size() > 1 || thenp.v.size() > 1;
+-        size_t width = ifs.width() + thenp.width();
+-        if (elsep) {
+-          width += elsep->width();
+-          multiline = multiline || elsep->v.size() > 1;
+-        }
+-        multiline = multiline || width > target_exp_width;
+-        if (multiline) {
+-          auto if_start = std::string_view("if (");
+-          IndentValue(ifs, if_start.size(), if_start);
+-          ifs.v.back() += ") {";
+-          IndentValue(thenp, indent_amount, {});
+-          std::move(thenp.v.begin(), thenp.v.end(), std::back_inserter(ifs.v));
+-          if (elsep) {
+-            ifs.v.push_back("} else {");
+-            IndentValue(*elsep, indent_amount, {});
+-            std::move(elsep->v.begin(), elsep->v.end(),
+-                      std::back_inserter(ifs.v));
+-          }
+-          ifs.v.push_back("}");
+-          ifs.precedence = Precedence::If;
+-          return std::move(ifs);
+-        } else {
+-          auto s = cat("if (", ifs.v[0], ") {");
+-          if (!thenp.v.empty())
+-            s += cat(" ", thenp.v[0], " ");
+-          s += "}";
+-          if (elsep)
+-            s += cat(" else { ", elsep->v[0], " }");
+-          return Value{{std::move(s)}, Precedence::If};
+-        }
+-      }
+-      case ExprType::Block: {
+-        auto& val = args[0];
+-        val.v.push_back(
+-            cat("label ", VarName(cast<BlockExpr>(n.e)->block.label), ":"));
+-        // If this block is part of a larger statement scope, it doesn't
+-        // need its own indenting, but if its part of an exp we wrap it in {}.
+-        if (parent && parent->ntype != NodeType::Statements &&
+-            parent->etype != ExprType::Block &&
+-            parent->etype != ExprType::Loop &&
+-            (parent->etype != ExprType::If || &parent->children[0] == &n)) {
+-          IndentValue(val, indent_amount, {});
+-          val.v.insert(val.v.begin(), "{");
+-          val.v.push_back("}");
+-        }
+-        val.precedence = Precedence::Atomic;
+-        return std::move(val);
+-      }
+-      case ExprType::Loop: {
+-        auto& val = args[0];
+-        auto& block = cast<LoopExpr>(n.e)->block;
+-        IndentValue(val, indent_amount, {});
+-        val.v.insert(val.v.begin(), cat("loop ", VarName(block.label), " {"));
+-        val.v.push_back("}");
+-        val.precedence = Precedence::Atomic;
+-        return std::move(val);
+-      }
+-      case ExprType::Br: {
+-        auto be = cast<BrExpr>(n.e);
+-        return Value{{BranchTarget(be->var, n.u.lt)}, Precedence::None};
+-      }
+-      case ExprType::BrIf: {
+-        auto bie = cast<BrIfExpr>(n.e);
+-        return WrapChild(args[0], "if (",
+-                         cat(") ", BranchTarget(bie->var, n.u.lt)),
+-                         Precedence::None);
+-      }
+-      case ExprType::Return: {
+-        return WrapNAry(args, "return ", "", Precedence::None);
+-      }
+-      case ExprType::Rethrow: {
+-        return WrapNAry(args, "rethrow ", "", Precedence::None);
+-      }
+-      case ExprType::Drop: {
+-        // Silent dropping of return values is very common, so currently
+-        // don't output this.
+-        return std::move(args[0]);
+-      }
+-      case ExprType::Nop: {
+-        return Value{{"nop"}, Precedence::None};
+-      }
+-      case ExprType::Unreachable: {
+-        return Value{{"unreachable"}, Precedence::None};
+-      }
+-      case ExprType::RefNull: {
+-        return Value{{"null"}, Precedence::Atomic};
+-      }
+-      case ExprType::BrTable: {
+-        auto bte = cast<BrTableExpr>(n.e);
+-        std::string ts = "br_table[";
+-        for (auto& v : bte->targets) {
+-          ts += v.is_name() ? VarName(v.name()) : std::string_view("return");
+-          ts += ", ";
+-        }
+-        ts += "..";
+-        ts += bte->default_target.is_name()
+-                  ? VarName(bte->default_target.name())
+-                  : std::string_view("return");
+-        ts += "](";
+-        return WrapChild(args[0], ts, ")", Precedence::Atomic);
+-      }
+-      case ExprType::CodeMetadata: {
+-        auto cme = cast<CodeMetadataExpr>(n.e);
+-        std::string c = "// @metadata.code." + cme->name + " ";
+-        c += BinaryToString(cme->data);
+-        return Value{{std::move(c)}, Precedence::None};
+-      }
+-      default: {
+-        // Everything that looks like a function call.
+-        std::string name;
+-        auto precedence = Precedence::Atomic;
+-        switch (n.etype) {
+-          case ExprType::Call:
+-            name = cast<CallExpr>(n.e)->var.name();
+-            break;
+-          case ExprType::ReturnCall:
+-            name = "return_call " + cast<ReturnCallExpr>(n.e)->var.name();
+-            precedence = Precedence::None;
+-            break;
+-          case ExprType::Convert:
+-            name = std::string(OpcodeToToken(cast<ConvertExpr>(n.e)->opcode));
+-            break;
+-          case ExprType::Ternary:
+-            name = std::string(OpcodeToToken(cast<TernaryExpr>(n.e)->opcode));
+-            break;
+-          case ExprType::Select:
+-            // This one looks like it could be translated to "?:" style ternary,
+-            // but the arguments are NOT lazy, and side effects definitely do
+-            // occur in the branches. So it has no clear equivalent in C-syntax.
+-            // To emphasize that all args are being evaluated in order, we
+-            // leave it as a function call.
+-            name = "select_if";
+-            break;
+-          case ExprType::MemoryGrow:
+-            name = "memory_grow";
+-            break;
+-          case ExprType::MemorySize:
+-            name = "memory_size";
+-            break;
+-          case ExprType::MemoryCopy:
+-            name = "memory_copy";
+-            break;
+-          case ExprType::MemoryFill:
+-            name = "memory_fill";
+-            break;
+-          case ExprType::RefIsNull:
+-            name = "is_null";
+-            break;
+-          case ExprType::CallIndirect:
+-            name = "call_indirect";
+-            break;
+-          case ExprType::ReturnCallIndirect:
+-            name = "return_call call_indirect";
+-            break;
+-          default:
+-            name = GetExprTypeName(n.etype);
+-            break;
+-        }
+-        return WrapNAry(args, name + "(", ")", precedence);
+-      }
+-    }
+-  }
+-
+-  bool CheckImportExport(std::string& s,
+-                         ExternalKind kind,
+-                         Index index,
+-                         std::string_view name) {
+-    // Figure out if this thing is imported, exported, or neither.
+-    auto is_import = mc.module.IsImport(kind, Var(index, Location()));
+-    // TODO: is this the best way to check for export?
+-    // FIXME: this doesn't work for functions that get renamed in some way,
+-    // as the export has the original name..
+-    auto xport = mc.module.GetExport(name);
+-    auto is_export = xport && xport->kind == kind;
+-    if (is_export)
+-      s += "export ";
+-    if (is_import)
+-      s += "import ";
+-    return is_import;
+-  }
+-
+-  std::string InitExp(const ExprList& el) {
+-    assert(!el.empty());
+-    AST ast(mc, nullptr);
+-    ast.Construct(el, 1, 0, false);
+-    auto val = DecompileExpr(ast.exp_stack[0], nullptr);
+-    assert(ast.exp_stack.size() == 1 && val.v.size() == 1);
+-    return std::move(val.v[0]);
+-  }
+-
+-  // FIXME: Merge with WatWriter::WriteQuotedData somehow.
+-  std::string BinaryToString(const std::vector<uint8_t>& in) {
+-    std::string s = "\"";
+-    size_t line_start = 0;
+-    static const char s_hexdigits[] = "0123456789abcdef";
+-    for (auto c : in) {
+-      if (c >= ' ' && c <= '~' && c != '"' && c != '\\') {
+-        s += c;
+-      } else {
+-        s += '\\';
+-        s += s_hexdigits[c >> 4];
+-        s += s_hexdigits[c & 0xf];
+-      }
+-      if (s.size() - line_start > target_exp_width) {
+-        if (line_start == 0) {
+-          s = "  " + s;
+-        }
+-        s += "\"\n  ";
+-        line_start = s.size();
+-        s += "\"";
+-      }
+-    }
+-    s += '\"';
+-    return s;
+-  }
+-
+-  std::string Decompile() {
+-    std::string s;
+-    // Memories.
+-    Index memory_index = 0;
+-    for (auto m : mc.module.memories) {
+-      auto is_import =
+-          CheckImportExport(s, ExternalKind::Memory, memory_index, m->name);
+-      s += cat("memory ", m->name);
+-      if (!is_import) {
+-        s += cat("(initial: ", std::to_string(m->page_limits.initial),
+-                 ", max: ", std::to_string(m->page_limits.max), ")");
+-      }
+-      s += ";\n";
+-      memory_index++;
+-    }
+-    if (!mc.module.memories.empty())
+-      s += "\n";
+-
+-    // Globals.
+-    Index global_index = 0;
+-    for (auto g : mc.module.globals) {
+-      auto is_import =
+-          CheckImportExport(s, ExternalKind::Global, global_index, g->name);
+-      s += cat("global ", g->name, ":", GetDecompTypeName(g->type));
+-      if (!is_import) {
+-        s += cat(" = ", InitExp(g->init_expr));
+-      }
+-      s += ";\n";
+-      global_index++;
+-    }
+-    if (!mc.module.globals.empty())
+-      s += "\n";
+-
+-    // Tables.
+-    Index table_index = 0;
+-    for (auto tab : mc.module.tables) {
+-      auto is_import =
+-          CheckImportExport(s, ExternalKind::Table, table_index, tab->name);
+-      s += cat("table ", tab->name, ":", GetDecompTypeName(tab->elem_type));
+-      if (!is_import) {
+-        s += cat("(min: ", std::to_string(tab->elem_limits.initial),
+-                 ", max: ", std::to_string(tab->elem_limits.max), ")");
+-      }
+-      s += ";\n";
+-      table_index++;
+-    }
+-    if (!mc.module.tables.empty())
+-      s += "\n";
+-
+-    // Data.
+-    for (auto dat : mc.module.data_segments) {
+-      s += cat("data ", dat->name,
+-               dat->kind != SegmentKind::Passive
+-                   ? cat("(offset: ", InitExp(dat->offset))
+-                   : "(passive",
+-               ") =");
+-      auto ds = BinaryToString(dat->data);
+-      if (ds.size() > target_exp_width / 2) {
+-        s += "\n";
+-      } else {
+-        s += " ";
+-      }
+-      s += ds;
+-      s += ";\n";
+-    }
+-    if (!mc.module.data_segments.empty())
+-      s += "\n";
+-
+-    // Code.
+-    Index func_index = 0;
+-    for (auto f : mc.module.funcs) {
+-      cur_func = f;
+-      auto is_import =
+-          CheckImportExport(s, ExternalKind::Func, func_index, f->name);
+-      AST ast(mc, f);
+-      cur_ast = &ast;
+-      if (!is_import) {
+-        ast.Construct(f->exprs, f->GetNumResults(), 0, true);
+-        lst.Track(ast.exp_stack[0]);
+-        lst.CheckLayouts();
+-      }
+-      s += cat("function ", f->name, "(");
+-      for (Index i = 0; i < f->GetNumParams(); i++) {
+-        if (i)
+-          s += ", ";
+-        auto t = f->GetParamType(i);
+-        auto name = "$" + IndexToAlphaName(i);
+-        s += LocalDecl(name, t);
+-      }
+-      s += ")";
+-      if (f->GetNumResults()) {
+-        if (f->GetNumResults() == 1) {
+-          s += cat(":", GetDecompTypeName(f->GetResultType(0)));
+-        } else {
+-          s += ":(";
+-          for (Index i = 0; i < f->GetNumResults(); i++) {
+-            if (i)
+-              s += ", ";
+-            s += GetDecompTypeName(f->GetResultType(i));
+-          }
+-          s += ")";
+-        }
+-      }
+-      if (is_import) {
+-        s += cat("; // func", std::to_string(func_index));
+-      } else {
+-        s += cat(" { // func", std::to_string(func_index), "\n");
+-        auto val = DecompileExpr(ast.exp_stack[0], nullptr);
+-        IndentValue(val, indent_amount, {});
+-        for (auto& stat : val.v) {
+-          s += stat;
+-          s += "\n";
+-        }
+-        s += "}";
+-      }
+-      s += "\n\n";
+-      mc.EndFunc();
+-      lst.Clear();
+-      func_index++;
+-      cur_ast = nullptr;
+-      cur_func = nullptr;
+-    }
+-    return s;
+-  }
+-
+-  ModuleContext mc;
+-  const DecompileOptions& options;
+-  size_t indent_amount = 2;
+-  size_t target_exp_width = 70;
+-  const Func* cur_func = nullptr;
+-  AST* cur_ast = nullptr;
+-  LoadStoreTracking lst;
+-};
+-
+-std::string Decompile(const Module& module, const DecompileOptions& options) {
+-  Decompiler decompiler(module, options);
+-  return decompiler.Decompile();
+-}
+-
+-}  // namespace wabt
+diff --git a/src/tools/wasm-decompile.cc b/src/tools/wasm-decompile.cc
+deleted file mode 100644
+index 5c8c125237b2abee65c2d1e9243db7dc5896fc7a..0000000000000000000000000000000000000000
+--- a/src/tools/wasm-decompile.cc
++++ /dev/null
+@@ -1,118 +0,0 @@
+-/*
+- * Copyright 2019 WebAssembly Community Group participants
+- *
+- * Licensed under the Apache License, Version 2.0 (the "License");
+- * you may not use this file except in compliance with the License.
+- * You may obtain a copy of the License at
+- *
+- *     http://www.apache.org/licenses/LICENSE-2.0
+- *
+- * Unless required by applicable law or agreed to in writing, software
+- * distributed under the License is distributed on an "AS IS" BASIS,
+- * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+- * See the License for the specific language governing permissions and
+- * limitations under the License.
+- */
+-
+-#include <cassert>
+-#include <cinttypes>
+-#include <cstdio>
+-#include <cstdlib>
+-
+-#include "wabt/apply-names.h"
+-#include "wabt/binary-reader-ir.h"
+-#include "wabt/binary-reader.h"
+-#include "wabt/decompiler.h"
+-#include "wabt/error-formatter.h"
+-#include "wabt/feature.h"
+-#include "wabt/generate-names.h"
+-#include "wabt/ir.h"
+-#include "wabt/option-parser.h"
+-#include "wabt/stream.h"
+-#include "wabt/validator.h"
+-#include "wabt/wast-lexer.h"
+-
+-using namespace wabt;
+-
+-int ProgramMain(int argc, char** argv) {
+-  InitStdio();
+-
+-  std::string infile;
+-  std::string outfile;
+-  Features features;
+-  DecompileOptions decompile_options;
+-  bool fail_on_custom_section_error = true;
+-
+-  {
+-    const char s_description[] =
+-        "  Read a file in the WebAssembly binary format, and convert it to\n"
+-        "  a decompiled text file.\n"
+-        "\n"
+-        "examples:\n"
+-        "  # parse binary file test.wasm and write text file test.dcmp\n"
+-        "  $ wasm-decompile test.wasm -o test.dcmp\n";
+-    OptionParser parser("wasm-decompile", s_description);
+-    parser.AddOption(
+-        'o', "output", "FILENAME",
+-        "Output file for the decompiled file, by default use stdout",
+-        [&](const char* argument) {
+-          outfile = argument;
+-          ConvertBackslashToSlash(&outfile);
+-        });
+-    features.AddOptions(&parser);
+-    parser.AddOption("ignore-custom-section-errors",
+-                     "Ignore errors in custom sections",
+-                     [&]() { fail_on_custom_section_error = false; });
+-    parser.AddArgument("filename", OptionParser::ArgumentCount::One,
+-                       [&](const char* argument) {
+-                         infile = argument;
+-                         ConvertBackslashToSlash(&infile);
+-                       });
+-    parser.Parse(argc, argv);
+-  }
+-
+-  std::vector<uint8_t> file_data;
+-  Result result = ReadFile(infile.c_str(), &file_data);
+-  if (Succeeded(result)) {
+-    Errors errors;
+-    Module module;
+-    const bool kStopOnFirstError = true;
+-    ReadBinaryOptions options(features, nullptr, true, kStopOnFirstError,
+-                              fail_on_custom_section_error);
+-    result = ReadBinaryIr(infile.c_str(), file_data.data(), file_data.size(),
+-                          options, &errors, &module);
+-    if (Succeeded(result)) {
+-      ValidateOptions options(features);
+-      result = ValidateModule(&module, &errors, options);
+-      if (Succeeded(result)) {
+-        result =
+-            GenerateNames(&module, static_cast<NameOpts>(NameOpts::AlphaNames));
+-      }
+-      if (Succeeded(result)) {
+-        // Must be called after ReadBinaryIr & GenerateNames, and before
+-        // ApplyNames, see comments at definition.
+-        RenameAll(module);
+-      }
+-      if (Succeeded(result)) {
+-        /* TODO(binji): This shouldn't fail; if a name can't be applied
+-         * (because the index is invalid, say) it should just be skipped. */
+-        Result dummy_result = ApplyNames(&module);
+-        WABT_USE(dummy_result);
+-      }
+-      if (Succeeded(result)) {
+-        auto s = Decompile(module, decompile_options);
+-        FileStream stream(!outfile.empty() ? FileStream(outfile)
+-                                           : FileStream(stdout));
+-        stream.WriteData(s.data(), s.size());
+-      }
+-    }
+-    FormatErrorsToFile(errors, Location::Type::Binary);
+-  }
+-  return result != Result::Ok;
+-}
+-
+-int main(int argc, char** argv) {
+-  WABT_TRY
+-  return ProgramMain(argc, argv);
+-  WABT_CATCH_BAD_ALLOC_AND_EXIT
+-}
+diff --git a/test/README.md b/test/README.md
+index 84a8411402ea3187c58d9e8a265f26b2be77d733..5f936a1b30c87586d8a976dc0b0c5371c9bed1b3 100644
+--- a/test/README.md
++++ b/test/README.md
+@@ -143,8 +143,6 @@ The currently supported list of tools (see
+ - `run-gen-wasm-interp`: parse a "gen-wasm" text file, generate a wasm file,
+   the run `wasm-interp` on it, which runes all exported functions in an
+   interpreter.
+-- `run-gen-wasm-decompile`: parse a "gen-wasm" text file (which can describe
+-  invalid binary files), then parse via `wasm-decompile` and display the result.
+ - `run-stats`: parse a wasm text file, convert it to binary, then display
+   stats.
+ - `run-gen-spec-js`: parse wasm spec test text file, convert it to a JSON file
+@@ -153,7 +151,6 @@ The currently supported list of tools (see
+ - `run-spec-wasm2c`: similar to `run-gen-spec-js`, but the output instead will
+   be C source files, that are then compiled with the default C compiler (`cc`).
+   Finally, the native executable is run.
+-- `run-wasm-decompile`: parse wat with `wat2wasm` then `wasm-decompile`.
+ 
+ 
+ ## Test subdirectories
+diff --git a/test/binary/names.txt b/test/binary/names.txt
+index 497606c3bd163f306951c095ba7be45ccc14959b..edb0aa3e9fc13a40962c7ca9de2a41f5a580d401 100644
+--- a/test/binary/names.txt
++++ b/test/binary/names.txt
+@@ -1,6 +1,5 @@
+ ;;; TOOL: run-gen-wasm
+ ;;; ARGS2: --generate-names
+-;; NOTE: same test as in test/decompile/names.txt
+ magic
+ version
+ section(TYPE) {
+diff --git a/test/decompile/basic.txt b/test/decompile/basic.txt
+deleted file mode 100644
+index 6564de8937c654730275d67a4b64a418704e87ad..0000000000000000000000000000000000000000
+--- a/test/decompile/basic.txt
++++ /dev/null
+@@ -1,212 +0,0 @@
+-;;; TOOL: run-wasm-decompile
+-
+-(module
+-  (import "ns" "fi" (func))
+-  (import "ns" "g3" (global i32))
+-  (import "ns" "tab3" (table 0 12 funcref))
+-  ;; (import "ns" "m1" (memory 1))  ;; Can test only 1 at a time :(
+-
+-  (memory (export "m2") 1)
+-
+-  (global $g1 (mut i32) (i32.const 10))
+-  (global (export "g2") (mut i32) (i32.const 11))
+-
+-  (table $tab1 0 10 funcref)
+-  (table (export "tab2") 0 11 funcref)
+-
+-  (data 0 (offset (i32.const 0)) "Hello, World!\n\00")
+-  (data 0 (offset (i32.const 100)) "abcdefghijklmnoqrstuvwxyzabcdefghijklmnoqrstuvwxyzabcdefghijklmnoqrstuvwxyzabcdefghijklmnoqrstuvwxyzabcdefghijklmnoqrstuvwxyzabcdefghijklmnoqrstuvwxyzabcdefghijklmnoqrstuvwxyzabcdefghijklmnoqrstuvwxyzabcdefghijklmnoqrstuvwxyzabcdefghijklmnoqrstuvwxyzabcdefghijklmnoqrstuvwxyz")
+-  (data 0 (offset (i32.const 200)) "hi")  ;; Too short for data derived name
+-  (data 0 (offset (i32.const 300)) "Hello, World!\n\00")  ;; Duplicate.
+-
+-  (func $f (param i32 i32) (result i32) (local i64 f32 f64)
+-    i64.const 8
+-    local.set 2
+-    f32.const 6.0
+-    local.set 3
+-    f64.const 7.0
+-    local.tee 4
+-    f64.const 10.0
+-    f64.lt
+-    if
+-      i32.const 1
+-      i32.const 2
+-      i32.load offset=3 align=1
+-      i32.const 5
+-      i32.add
+-      i32.store offset=4
+-    end
+-    local.get 0
+-    global.get $g1
+-    i32.add
+-    i32.const 9
+-    call $f
+-    drop
+-    loop
+-      block
+-        i32.const 0
+-        if (result i32)
+-          i32.const 1
+-        else
+-          i32.const 2
+-        end
+-        br_if 0
+-        br 1
+-      end
+-      i32.const 1
+-      br_if 0
+-    end
+-    i32.const 1
+-    i32.const 2
+-    i32.const 1
+-    i32.const 1
+-    i32.eq
+-    select
+-    drop
+-    block
+-      block
+-        block
+-          block
+-            block
+-              local.get 0
+-              br_table 3 2 1 0 4
+-              unreachable
+-            end
+-            i32.const 100
+-            return
+-          end
+-          i32.const 101
+-          return
+-        end
+-        i32.const 102
+-        return
+-      end
+-      i32.const 103
+-      return
+-    end
+-    i32.const 104
+-    drop
+-    i32.const 1
+-    block (param i32)   ;; block with input
+-      br_if 0
+-    end
+-    block (result i32)  ;; block as an exp.
+-    i32.const 2
+-    i32.const 0
+-    br_if 0
+-    drop
+-    i32.const 3
+-    end
+-    local.set 0
+-    nop
+-    ref.null func
+-    ref.is_null
+-    drop
+-    i32.const 0  ;; fi
+-    call_indirect
+-    i32.const 0
+-    if
+-    else
+-    end
+-    i32.const 0
+-  )
+-  (func $g (param) (result) (local i32)
+-    ;; This is rare, but requires special handling: uses of local outside scope
+-    ;; of first definition.
+-    loop
+-      i32.const 1
+-      local.tee 0
+-      br_if 0
+-    end
+-    local.get 0
+-    drop
+-  )
+-  ;; LLD outputs a name section with de-mangled C++ function signatures as names,
+-  ;; so have to make sure special chars get removed.
+-  (func (export "void signature-&<>(int a)") (param) (result))
+-  (func (export "void signature-&[](int a)") (param) (result))
+-  (func $not-exported (param) (result))
+-  (export "f" (func $f))
+-)
+-
+-(;; STDOUT ;;;
+-export memory m2(initial: 1, max: 0);
+-
+-import global ns_g3:int;
+-global g_b:int = 10;
+-export global g2:int = 11;
+-
+-import table ns_tab3:funcref;
+-table T_b:funcref(min: 0, max: 10);
+-export table tab2:funcref(min: 0, max: 11);
+-
+-data d_HelloWorld(offset: 0) = "Hello, World!\0a\00";
+-data d_abcdefghijklmnoqrstuvwxyzabc(offset: 100) =
+-  "abcdefghijklmnoqrstuvwxyzabcdefghijklmnoqrstuvwxyzabcdefghijklmnoqrstu"
+-  "vwxyzabcdefghijklmnoqrstuvwxyzabcdefghijklmnoqrstuvwxyzabcdefghijklmno"
+-  "qrstuvwxyzabcdefghijklmnoqrstuvwxyzabcdefghijklmnoqrstuvwxyzabcdefghij"
+-  "klmnoqrstuvwxyzabcdefghijklmnoqrstuvwxyzabcdefghijklmnoqrstuvwxyz";
+-data d_c(offset: 200) = "hi";
+-data d_d(offset: 300) = "Hello, World!\0a\00";
+-
+-import function ns_fi(); // func0
+-
+-export function f(a:int, b:int):int { // func1
+-  var c:long = 8L;
+-  var d:float = 6.0f;
+-  var e:double = 7.0;
+-  if (e < 10.0) { d_HelloWorld[5@4]:int = d_HelloWorld[5]:int@1 + 5 }
+-  f(a + g_b, 9);
+-  loop L_b {
+-    if (if (0) { 1 } else { 2 }) goto B_c;
+-    continue L_b;
+-    label B_c:
+-    if (1) continue L_b;
+-  }
+-  select_if(1, 2, 1 == 1);
+-  br_table[B_f, B_g, B_h, B_i, ..B_e](a);
+-  unreachable;
+-  label B_i:
+-  return 100;
+-  label B_h:
+-  return 101;
+-  label B_g:
+-  return 102;
+-  label B_f:
+-  return 103;
+-  label B_e:
+-  104;
+-  if (1) goto B_j;
+-  label B_j:
+-  a = {
+-        2;
+-        if (0) goto B_k;
+-        3;
+-        label B_k:
+-      }
+-  nop;
+-  is_null(null);
+-  call_indirect(0);
+-  if (0) {}
+-  return 0;
+-}
+-
+-function f_c() { // func2
+-  var a:int;
+-  loop L_a {
+-    a = 1;
+-    if (a) continue L_a;
+-  }
+-  a;
+-}
+-
+-function signature() { // func3
+-}
+-
+-function signature_1() { // func4
+-}
+-
+-function f_f() { // func5
+-}
+-
+-;;; STDOUT ;;)
+diff --git a/test/decompile/br-function-level.txt b/test/decompile/br-function-level.txt
+deleted file mode 100644
+index 15e6945a8d103340459a3be66a6b24145cea8abc..0000000000000000000000000000000000000000
+--- a/test/decompile/br-function-level.txt
++++ /dev/null
+@@ -1,31 +0,0 @@
+-;;; TOOL: run-wasm-decompile
+-
+-(module
+-  ;; Branches that target the function's implicit outermost label. These are
+-  ;; left as an index by name resolution (no block label exists for them), so
+-  ;; the decompiler must treat them as a return rather than calling name().
+-  (func $br (block (loop (br 2))))
+-  (func $br_if (param i32) (block (loop local.get 0 (br_if 2))))
+-  (func $br_table (param i32) (block (loop local.get 0 (br_table 2 0 1)))))
+-(;; STDOUT ;;;
+-function f_a() { // func0
+-  loop L_b {
+-    return
+-  }
+-  label B_a:
+-}
+-
+-function f_b(a:int) { // func1
+-  loop L_b {
+-    if (a) return
+-  }
+-  label B_a:
+-}
+-
+-function f_c(a:int) { // func2
+-  loop L_b {
+-    br_table[return, L_b, ..B_a](a)
+-  }
+-  label B_a:
+-}
+-;;; STDOUT ;;)
+diff --git a/test/decompile/code-metadata.txt b/test/decompile/code-metadata.txt
+deleted file mode 100644
+index c66763bc6651b107fa192b48300df366fe9d712a..0000000000000000000000000000000000000000
+--- a/test/decompile/code-metadata.txt
++++ /dev/null
+@@ -1,17 +0,0 @@
+-;;; TOOL: run-wasm-decompile
+-
+-(module
+-  (func $f (param i32) (result i32)
+-    i32.const 1234
+-    local.get 0
+-    (@metadata.code.test "aa\01a") i32.add
+-    return))
+-
+-(;; STDOUT ;;;
+-function f_a(a:int):int { // func0
+-  let t0 = a;
+-  // @metadata.code.test "aa\01a";
+-  return 1234 + t0;
+-}
+-
+-;;; STDOUT ;;)
+diff --git a/test/decompile/loadstore.txt b/test/decompile/loadstore.txt
+deleted file mode 100644
+index 88414b628331bf4592da84cca25eabfb027477c3..0000000000000000000000000000000000000000
+--- a/test/decompile/loadstore.txt
++++ /dev/null
+@@ -1,145 +0,0 @@
+-;;; TOOL: run-wasm-decompile
+-
+-(module
+-  (memory $m1 1)
+-
+-  (data 0 (offset (i32.const 10)) "Hello, World!\n\00")
+-
+-  (func $f (param i32 i32) (result) (local i32 i32 i32 i32 i32 i32)
+-    ;; Test regular accesses that become a struct.
+-    local.get 0
+-    f32.load offset=0
+-    local.get 2
+-    f32.load offset=0
+-    f32.add
+-    local.get 0
+-    f32.load offset=4
+-    local.get 2
+-    f32.load offset=4
+-    f32.add
+-    f32.add
+-    drop
+-    local.get 1
+-    i64.load16_u offset=0
+-    local.get 3
+-    i64.load16_u offset=0
+-    i64.add
+-    local.get 1
+-    i64.load offset=8
+-    local.get 3
+-    i64.load offset=8
+-    i64.add
+-    i64.add
+-    drop
+-    ;; Test things that do not become a struct for various reasons.
+-    ;; 1) Mixed type access.
+-    local.get 4
+-    i32.load offset=0
+-    drop
+-    local.get 4
+-    f32.load offset=0
+-    drop
+-    ;; 2) Mixed size access.
+-    local.get 5
+-    i32.load offset=0
+-    drop
+-    local.get 5
+-    i32.load16_s offset=0
+-    drop
+-    ;; 3) Mixed align requirement access.
+-    local.get 6
+-    i32.load offset=0
+-    drop
+-    local.get 6
+-    i32.load offset=0 align=1
+-    drop
+-    ;; 4) Unaligned access / access with unexpected gaps.
+-    local.get 7
+-    f32.load offset=1 align=1
+-    drop
+-    ;; Test index rewriting.
+-    ;; code that does (base + (index << 2))[0]:int is super common.
+-    local.get 0
+-    local.get 1
+-    i32.const 2
+-    i32.shl
+-    i32.add
+-    local.get 0
+-    local.get 1
+-    i32.const 2
+-    i32.shl
+-    i32.add
+-    i32.load offset=0
+-    i32.store offset=0
+-    ;; Same with non-zero offsets.
+-    local.get 0
+-    local.get 1
+-    i32.const 2
+-    i32.shl
+-    i32.add
+-    local.get 0
+-    local.get 1
+-    i32.const 2
+-    i32.shl
+-    i32.add
+-    i32.load offset=4
+-    i32.store offset=4
+-    ;; If the shift amount does not match, it doesn't work.
+-    local.get 0
+-    local.get 1
+-    i32.const 3
+-    i32.shl
+-    i32.add
+-    local.get 0
+-    local.get 1
+-    i32.const 2
+-    i32.shl
+-    i32.add
+-    i32.load offset=4
+-    i32.store offset=4
+-    ;; A shift amount that is not a valid power-of-two alignment must not be
+-    ;; used as a shift exponent for the rewrite; amounts >= 64 are out of range.
+-    local.get 0
+-    local.get 1
+-    i32.const 64
+-    i32.shl
+-    i32.add
+-    i32.load offset=0
+-    drop
+-    ;; Test naming of absolute addresses referring to data sections.
+-    i32.const 16
+-    i32.load8_u offset=1  ;; Refers to the 'W'
+-    drop
+-  )
+-  (export "f" (func $f))
+-)
+-
+-(;; STDOUT ;;;
+-memory M_a(initial: 1, max: 0);
+-
+-data d_HelloWorld(offset: 10) = "Hello, World!\0a\00";
+-
+-export function f(a:{ a:float, b:float }, b:{ a:ushort, b:long }) { // func0
+-  var c:{ a:float, b:float }
+-  var d:{ a:ushort, b:long }
+-  var e:int;
+-  var f:int;
+-  var g:int;
+-  var h:float_ptr@1;
+-  a.a + c.a + a.b + c.b;
+-  b.a + d.a + b.b + d.b;
+-  e[0]:int;
+-  e[0]:float;
+-  f[0]:int;
+-  f[0]:short;
+-  g[0]:int;
+-  g[0]:int@1;
+-  h[1];
+-  a[b]:int = a[b]:int;
+-  a[b + 1]:int = a[b + 1]:int;
+-  (a + (b << 3))[1]:int = a[b + 1]:int;
+-  (a + (b << 64))[0]:int;
+-  d_HelloWorld[7]:ubyte;
+-}
+-
+-;;; STDOUT ;;)
+diff --git a/test/decompile/names.txt b/test/decompile/names.txt
+deleted file mode 100644
+index cc31f1c5435e53079d763b57023923dd972cdcda..0000000000000000000000000000000000000000
+--- a/test/decompile/names.txt
++++ /dev/null
+@@ -1,116 +0,0 @@
+-;;; TOOL: run-gen-wasm-decompile
+-;; NOTE: same test as in test/binary/names.txt
+-magic
+-version
+-section(TYPE) {
+-  count[2]
+-  function params[0] results[1] i32
+-  function params[0] results[0]
+-}
+-section(FUNCTION) {
+-  count[4]
+-  type[0]
+-  type[1]
+-  type[1]
+-  type[1]
+-}
+-section(MEMORY) {
+-  count[1]
+-  has_max[0]
+-  initial[0]
+-}
+-section(GLOBAL) {
+-  count[2]
+-  ;; This has both a sym and export name, prefer sym.
+-  type[i32] mut[0] init_expr[i32.const 0 end]
+-  ;; This only has an export name.
+-  type[i32] mut[0] init_expr[i32.const 0 end]
+-}
+-section(EXPORT) {
+-  count[5]
+-  str("F1_EXPORT") func_kind func[1]
+-  str("F2_EXPORT") func_kind func[2]
+-  str("F3_EXPORT") func_kind func[3]
+-  str("G0_EXPORT") global_kind global[0]
+-  str("G1_EXPORT") global_kind global[1]
+-}
+-section(CODE) {
+-  count[4]
+-  ;; Test name section.
+-  func {
+-    locals[decl_count[1] i32_count[1] i32]
+-    local.get 0
+-  }
+-  ;; Test naming priorities
+-  ;; If there's a name section name, prefer that over sym/export.
+-  func { locals[0] }
+-  ;; If there's no name section name, prefer sym over export.
+-  func { locals[0] }
+-  ;; If there's only export, use that.
+-  func { locals[0] }
+-}
+-section(DATA) {
+-  count[2]
+-  ;; These can only be named thru symbols.
+-  memory_index[0]
+-  offset[i32.const 0 end]
+-  data[str("Hello, World!")]
+-  memory_index[0]
+-  offset[i32.const 10 end]
+-  data[str("bar")]
+-}
+-section("name") {
+-  section(NAME_MODULE) {
+-    str("M0")
+-  }
+-  section(NAME_FUNCTION) {
+-    func_count[2]
+-    index[0]
+-    str("F0")
+-    index[1]
+-    str("F1_NS")
+-  }
+-  section(NAME_LOCALS) {
+-    func_count[1]
+-    index[0]
+-    local_count[1]
+-    index[0]
+-    str("L0")
+-  }
+-}
+-section("linking") {
+-  metadata_version[2]
+-  section(LINKING_SYMBOL_TABLE) {
+-    num_symbols[5]
+-    type[0] flags[1] index[1] str("F1_SYM")
+-    type[0] flags[1] index[2] str("F2_SYM")
+-    type[2] flags[1] index[0] str("G0_SYM")
+-
+-    type[1] flags[4] str("D0_SYM") segment[0] offset[0] size[1]
+-    type[1] flags[4] str("D1_SYM") segment[1] offset[0] size[1]
+-  }
+-}
+-(;; STDOUT ;;;
+-memory M_a(initial: 0, max: 0);
+-
+-global G0_SYM:int = 0;
+-export global G1_EXPORT:int = 0;
+-
+-data D0_SYM(offset: 0) = "Hello, World!";
+-data D1_SYM(offset: 10) = "bar";
+-
+-function F0():int { // func0
+-  var L0:int;
+-  return L0;
+-}
+-
+-function F1_NS() { // func1
+-}
+-
+-function F2_SYM() { // func2
+-}
+-
+-export function F3_EXPORT() { // func3
+-}
+-
+-;;; STDOUT ;;)
+diff --git a/test/decompile/passive-data.txt b/test/decompile/passive-data.txt
+deleted file mode 100644
+index e7b622a512b99fcbcbfba76f3defceb99f045123..0000000000000000000000000000000000000000
+--- a/test/decompile/passive-data.txt
++++ /dev/null
+@@ -1,9 +0,0 @@
+-;;; TOOL: run-wasm-decompile
+-(memory 1)
+-(data $p "x")
+-(;; STDOUT ;;;
+-memory M_a(initial: 1, max: 0);
+-
+-data d_a(passive) = "x";
+-
+-;;; STDOUT ;;)
+diff --git a/test/decompile/precedence.txt b/test/decompile/precedence.txt
+deleted file mode 100644
+index 98fe31493a613f210e5e928102fc439adb08cae4..0000000000000000000000000000000000000000
+--- a/test/decompile/precedence.txt
++++ /dev/null
+@@ -1,47 +0,0 @@
+-  ;;; TOOL: run-wasm-decompile
+-
+-(module
+-  (memory $m1 1)
+-
+-  (func $precedence (param) (result)
+-    ;; some exp in order that will generate no parens
+-    i32.const 0
+-    i32.load offset=0
+-    i32.const 1
+-    i32.mul
+-    i32.const 2
+-    i32.add
+-    i32.const 3
+-    i32.shl
+-    i32.const 4
+-    i32.eq
+-    i32.const 5
+-    i32.and
+-    drop
+-    ;; some exp in reverse order that will generate parens.
+-    i32.const 6
+-    i32.const 5
+-    i32.and
+-    i32.const 4
+-    i32.eq
+-    i32.const 3
+-    i32.shl
+-    i32.const 2
+-    i32.add
+-    i32.const 1
+-    i32.mul
+-    i32.load offset=0
+-    drop
+-  )
+-  (export "precedence" (func $precedence))
+-)
+-
+-(;; STDOUT ;;;
+-memory M_a(initial: 1, max: 0);
+-
+-export function precedence() { // func0
+-  0[0]:int * 1 + 2 << 3 == 4 & 5;
+-  (((((6 & 5) == 4) << 3) + 2) * 1)[0]:int;
+-}
+-
+-;;; STDOUT ;;)
+diff --git a/test/decompile/stack-flush.txt b/test/decompile/stack-flush.txt
+deleted file mode 100644
+index 772f81909f97afd1525aadfff42cbf420635e4a4..0000000000000000000000000000000000000000
+--- a/test/decompile/stack-flush.txt
++++ /dev/null
+@@ -1,81 +0,0 @@
+-;;; TOOL: run-wasm-decompile
+-
+-(module
+-  (memory 1)
+-  (func $f (param i32 i32) (result i32) (local i64 f32 f64)
+-    ;; Two-level flushing to stack with code that can't be reordered.
+-    call $s
+-    call $s
+-    drop
+-    call $s
+-    call $s
+-    call $s
+-    drop
+-    i32.add
+-    drop
+-    drop
+-    ;; Two level flushing with constants that can be re-ordered.
+-    i32.const 14
+-    i32.const 15
+-    drop
+-    i32.const 11
+-    i32.const 12
+-    i32.const 13
+-    drop
+-    i32.add
+-    drop
+-    drop
+-    ;; Multi-value examples.
+-    call $mv
+-    call $mv
+-    drop
+-    i32.add
+-    drop
+-    drop
+-    call $mv
+-    i32.eq
+-  )
+-  (func $s (param) (result i32)
+-    i32.const 1
+-  )
+-  (func $mv (param) (result i32 i32)
+-    i32.const 1
+-    i32.const 2
+-  )
+-  (export "f" (func $f))
+-  (export "s" (func $s))
+-  (export "mv" (func $mv))
+-)
+-
+-(;; STDOUT ;;;
+-memory M_a(initial: 1, max: 0);
+-
+-export function f(a:int, b:int):int { // func0
+-  let t0 = s();
+-  s();
+-  let t1, t2 = s(), s();
+-  s();
+-  t1 + t2;
+-  t0;
+-  15;
+-  13;
+-  11 + 12;
+-  14;
+-  let t3, t4 = mv();
+-  let t5, t6 = mv();
+-  t6;
+-  t4 + t5;
+-  t3;
+-  let t7, t8 = mv();
+-  return t7 == t8;
+-}
+-
+-export function s():int { // func1
+-  return 1
+-}
+-
+-export function mv():(int, int) { // func2
+-  return 1, 2
+-}
+-
+-;;; STDOUT ;;)
+diff --git a/test/find_exe.py b/test/find_exe.py
+index 5fa1bf9a14faa738b87c03b7bc05fdc18d49a59c..78bde7ab476e09671769959eff67438b6dcda352 100644
+--- a/test/find_exe.py
++++ b/test/find_exe.py
+@@ -26,7 +26,7 @@ REPO_ROOT_DIR = os.path.dirname(SCRIPT_DIR)
+ EXECUTABLES = [
+     'wat2wasm', 'wast2json', 'wasm2wat', 'wasm-objdump', 'wasm-interp',
+     'wasm-stats', 'wat-desugar', 'spectest-interp', 'wasm-validate',
+-    'wasm2c', 'wasm-strip', 'wasm-decompile'
++    'wasm2c', 'wasm-strip'
+ ]
+ 
+ 
+@@ -107,7 +107,3 @@ def GetWasm2CExecutable(override=None):
+ 
+ def GetWasmStripExecutable(override=None):
+     return FindExecutable('wasm-strip', override)
+-
+-
+-def GetWasmDecompileExecutable(override=None):
+-    return FindExecutable('wasm-decompile', override)
+diff --git a/test/regress/regress-1922.txt b/test/regress/regress-1922.txt
+deleted file mode 100644
+index 12f7f6f0577f27f20862eed4407e749471c9066b..0000000000000000000000000000000000000000
+--- a/test/regress/regress-1922.txt
++++ /dev/null
+@@ -1,18 +0,0 @@
+-;;; TOOL: run-wasm-decompile
+-(module
+-  (type (;0;) (func (param i32 i32) (result i32)))
+-  (func (;0;) (type 0) (param i32 i32) (result i32)
+-    local.get 0
+-    loop (param i32) (result i32)  ;; label = @1
+-      unreachable
+-      br_table 0 (;@1;) 0 (;@1;)
+-      i32.add
+-    end))
+-(;; STDOUT ;;;
+-function f_a(a:int, b:int):int { // func0
+-  a + br_table[L_a, ..L_a](unreachable);
+-  return loop L_a {
+-         }
+-}
+-
+-;;; STDOUT ;;)
+diff --git a/test/regress/regress-1924.txt b/test/regress/regress-1924.txt
+deleted file mode 100644
+index 49111469fdbdf5473b482200c1d3adf278299974..0000000000000000000000000000000000000000
+--- a/test/regress/regress-1924.txt
++++ /dev/null
+@@ -1,16 +0,0 @@
+-;;; TOOL: run-wasm-decompile
+-(module
+-  (type (;0;) (func (result i64)))
+-  (func (;0;) (type 0) (result i64)
+-    global.get 0)
+-  (global (;0;) i64 (i64.const 8))
+-  (export "" (global 0))
+-)
+-(;; STDOUT ;;;
+-export global __empty:long = 8L;
+-
+-function f_a():long { // func0
+-  return __empty
+-}
+-
+-;;; STDOUT ;;)
+diff --git a/test/run-tests.py b/test/run-tests.py
+index fe1bd7299865b52e76c8041e79abcab2219d2c69..52f86f6e18180d4d5e4faaf0c93c205e6f32d453 100755
+--- a/test/run-tests.py
++++ b/test/run-tests.py
+@@ -123,12 +123,6 @@ TOOLS = {
+         ('RUN', '%(wasm-objdump)s -h %(temp_file)s.wasm'),
+         ('VERBOSE-ARGS', ['--print-cmd', '-v']),
+     ],
+-    'run-gen-wasm-decompile': [
+-        ('RUN', '%(gen_wasm_py)s %(in_file)s -o %(temp_file)s.wasm'),
+-        ('RUN', '%(wasm-validate)s %(temp_file)s.wasm'),
+-        ('RUN', '%(wasm-decompile)s %(temp_file)s.wasm'),
+-        ('VERBOSE-ARGS', ['--print-cmd', '-v']),
+-    ],
+     'run-stats': [
+         ('RUN', '%(wat2wasm)s %(in_file)s -o %(temp_file)s.wasm'),
+         ('RUN', '%(wasm-stats)s %(temp_file)s.wasm'),
+@@ -154,10 +148,6 @@ TOOLS = {
+         ('RUN', '%(wat2wasm)s %(in_file)s -o %(temp_file)s.wasm'),
+         ('RUN', '%(wasm2c)s -n test %(temp_file)s.wasm'),
+     ],
+-    'run-wasm-decompile': [
+-        ('RUN', '%(wat2wasm)s --enable-all %(in_file)s -o %(temp_file)s.wasm'),
+-        ('RUN', '%(wasm-decompile)s --enable-all %(temp_file)s.wasm'),
+-    ]
+ }
+ 
+ ROUNDTRIP_TOOLS = ('wat2wasm',)

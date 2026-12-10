@@ -1,0 +1,53 @@
+# V3-132 — md4c @ 6240bca7f2c3
+
+- label: **negative** / silent / type `mix` ['api', 'input_format'] / introduced_by_this_change = None
+- change: https://github.com/mity/md4c/commit/6240bca7f2c39b9981086c021030295b6013c53b (md_analyze_permissive_autolink: Trim excess closing brackets and braces.)
+- origin: real_commit; route: forward_scan; gt: experiment
+- harness: intree ['test/fuzzers/fuzz-mdhtml.c'] (target `fuzz-mdhtml`)
+
+## 理由
+本次提交（md_analyze_permissive_autolink: 去掉多余的右括号与花括号）修改 md4c 的 src/md4c.c。改动落在 markdown 解析/渲染的常规路径上：fuzz-mdhtml 只把输入字节与固定配置交给公开入口，按既有契约消费输出，不依赖被改动的内部状态；固定种子语料回放中这些行被反复求值（见 evidence），随机 fuzz 在多个种子下同样覆盖。harness 无需修改，属于隐式阴性。
+
+## Rationale
+This commit (md_analyze_permissive_autolink: Trim excess closing brackets and braces) changes md4c's src/md4c.c. The change lies on the ordinary markdown parse/render path: fuzz-mdhtml only hands input bytes and a fixed configuration to the public entry points and consumes the output per the existing contract, without depending on the internal state that was changed; the selected lines are evaluated repeatedly on the fixed seed corpus (see evidence) and random fuzzing reaches them in multiple seeds. No harness change is needed: a silent negative.
+
+## Verification summary
+```json
+{
+ "compile_matrix": {
+  "h(M^1) x lib(M^1)": "ok",
+  "h(M^1) x lib(M)": "ok"
+ },
+ "replay": {
+  "corpus_size": 8719,
+  "crashes_lib_parent": 0,
+  "crashes_lib_M": 0
+ },
+ "patch_cov": 1.0,
+ "fuzz_M": {
+  "without_fix": [
+   {
+    "seed": 1,
+    "execs": 5315413,
+    "gap_covered": [
+     8
+    ]
+   },
+   {
+    "seed": 2,
+    "execs": 5386402,
+    "gap_covered": [
+     8
+    ]
+   },
+   {
+    "seed": 3,
+    "execs": 5279563,
+    "gap_covered": [
+     8
+    ]
+   }
+  ]
+ }
+}
+```

@@ -1,0 +1,10 @@
+IF(XPM_FOUND)
+LIST(APPEND TESTS_FILES
+	bug00166
+	bug00185
+	color_name
+	invalid_color
+)
+ENDIF(XPM_FOUND)
+
+ADD_GD_TESTS()

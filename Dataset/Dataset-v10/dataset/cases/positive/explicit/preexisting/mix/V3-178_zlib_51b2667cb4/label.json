@@ -1,0 +1,178 @@
+{
+ "schema": "3.0",
+ "id": "V3-178",
+ "label": "positive",
+ "need_visibility": "explicit",
+ "degradation_type": "mix",
+ "mix_components": [
+  "lifecycle",
+  "input_format"
+ ],
+ "introduced_by_this_change": false,
+ "discovery_route": "fix_anchored",
+ "gt_source": "oss_fuzz_fix",
+ "change_origin": "real_commit",
+ "canonical_repo": "https://github.com/madler/zlib",
+ "event_key": {
+  "harness": "projects/zlib/gzio_fuzzer.c",
+  "gap_signature": "sha256:b986215845ef134f9c4d1a8c244ddd75d604006fa66df7650ff39387f533875a"
+ },
+ "uniqueness": {
+  "patch_id": "462256e18624c7b436e91e9490f7835252bea778"
+ },
+ "gap": {
+  "lines": [],
+  "branches": [],
+  "blockers": [
+   {
+    "kind": "unchecked_resource_lifetime",
+    "detail": "case 21 of the operation switch calls gzclose_r(file) on a gzFile that was opened with the fuzzer-chosen mode (e.g. 'w'/'a'/'r+'). gzclose_r is documented for read-only files and, when the handle is in write mode, leaves the write-side state and the underlying FILE*/descriptor unreleased, so the process leaks on every input that reaches it. LeakSanitizer reports a direct leak and exits rc=77. H replaces the call with gzclose(file), which closes the handle according to the mode it was opened with."
+   },
+   {
+    "kind": "input_operand_mapping",
+    "detail": "case 4 (gzseek) declares `int whences[5] = {SEEK_CUR, SEEK_SET, SEEK_END, 18};` but indexes it with `whences[(*data++) % 6]`: the modulo range (6) exceeds the array length (5), so an operand byte whose value is 5 mod 6 reads one element past the array. That is a global-buffer-overflow on the whences static/stack array, reported by ASan (rc=1). H changes the modulo to %5, matching the five initializers, so every operand index stays in bounds."
+   }
+  ]
+ },
+ "evidence": [
+  "M 51b2667cb4e02a583a8be55abd995421dccbfec0 (2026-03-23, 'Correct errno symbol in zlib.h comment') is a comment-only change to zlib.h; its parent M^1 = f9dd6009be3ed32415edf1e89d1bc38380ecb95d is likewise a comment cleanup in minizip. Neither touches the harness or the code the harness exercises",
+  "the oss-fuzz harness in effect at date(M) and date(M^1) is projects/zlib/gzio_fuzzer.c at 38168249308b6406b6c219637dee4a87ccfa1bee; it is byte-identical to ef7a171fd^1:projects/zlib/gzio_fuzzer.c (verified with git show + string compare), so the sample uses the build the maintainers fixed",
+  "old harness, line 80-81: `int whences[5] = {SEEK_CUR, SEEK_SET, SEEK_END, 18};` followed by `int whence = dataLen ? (--dataLen, whences[(*data++)%6]) : SEEK_CUR;` -- 5 initializers indexed with %6",
+  "old harness, case 21: `gzclose_r(file); file = NULL;` while `file = gzopen(fname, mode)` used a fuzzer-controlled mode (mode_sz = (data[0] | 2) & 0xF; the first mode byte is data[1])",
+  "measured ASan replay (separate, -runs=1) with hand-built triggers on h(old): h x lib(M^1) -> close_r_write = LeakSanitizer:detected (rc=77), whences_oob = AddressSanitizer:global-buffer-overflow (rc=1), plain control = ok; h x lib(M) -> identical",
+  "H ef7a171fd4180d9137d26c36d8b603baf3a251a2 (2026-04-24, 'zlib: fix bugs in harness (#15405)', fixes oss-fuzz issue 15383) changes exactly two lines: `whences[(*data++)%6]` -> `whences[(*data++)%5]` and `gzclose_r(file)` -> `gzclose(file)`",
+  "measured h(H) x lib(M): close_r_write = ok, whences_oob = ok, plain = ok -- both failures disappear, so the two components independently crash on the old harness and are both required"
+ ],
+ "rationale": {
+  "zh": "本样例是非本次引入（preexisting）的显式 mix 退化，两个组件都在 OSS-Fuzz 的 projects/zlib/gzio_fuzzer.c 里，且互相独立。其一（lifecycle）：操作 switch 的 case 21 对用 fuzzer 选定 mode（如 'w'/'a'/'r+'）打开的 gzFile 调用 gzclose_r(file)——该函数只保证正确处理只读句柄，写模式下不会释放写侧状态与底层 FILE*/描述符，于是每个走到该分支的输入都泄漏；LeakSanitizer 报 direct leak，进程 rc=77。其二（input_format）：case 4（gzseek）声明 `int whences[5] = {SEEK_CUR, SEEK_SET, SEEK_END, 18};`，却用 `whences[(*data++) % 6]` 取下标——模 6 大于数组长度 5，操作数字节值 ≡5 (mod 6) 时越界读一个元素，ASan 报 global-buffer-overflow（rc=1）。这是『fuzz 字节 → 程序操作数』的映射范围错配（模数与被索引数组长度不一致）。维护者 H（ef7a171fd，2026-04-24，'zlib: fix bugs in harness'，修 oss-fuzz issue 15383）只改两行：%6→%5、gzclose_r→gzclose，因此两个组件都必须修。本样例 M=51b2667（2026-03-23，'Correct errno symbol in zlib.h comment'）只改 zlib.h 注释，父提交 M^1=f9dd600 也只是注释清理，与 harness 缺陷无关；缺陷在 M^1 上同样存在，故 introduced=false。实测（separate 回放，手构触发输入）：h(旧)×lib(M^1) 与 h(旧)×lib(M) 均为 close_r_write=LeakSanitizer、whences_oob=global-buffer-overflow；h(H)×lib(M) 两者皆 ok。M 时 oss-fuzz 生效的 gzio_fuzzer.c（381682493）与 H^1 版本逐字节相同。",
+  "en": "This is a pre-existing explicit mix degradation with two independent components, both inside OSS-Fuzz's projects/zlib/gzio_fuzzer.c. Component one (lifecycle): case 21 of the operation switch calls gzclose_r(file) on a gzFile opened with the fuzzer-chosen mode ('w'/'a'/'r+'); gzclose_r is only correct for read handles, and in write mode it does not release the write-side state or the underlying FILE*/descriptor, so every input reaching that branch leaks. LeakSanitizer reports a direct leak and the process exits rc=77. Component two (input_format): case 4 (gzseek) declares `int whences[5] = {SEEK_CUR, SEEK_SET, SEEK_END, 18};` but indexes it with `whences[(*data++) % 6]`; the modulo range (6) exceeds the array length (5), so an operand byte equal to 5 mod 6 reads one element past the array -- an ASan global-buffer-overflow (rc=1). This is a fuzz-byte-to-operand mapping error: the modulus does not match the indexed array. Maintainer H (ef7a171fd, 2026-04-24, 'zlib: fix bugs in harness', fixes oss-fuzz issue 15383) changes exactly those two lines (%6 -> %5 and gzclose_r -> gzclose), so both components must be fixed. M = 51b2667 (2026-03-23, 'Correct errno symbol in zlib.h comment') only touches a zlib.h comment and M^1 = f9dd600 is likewise a comment cleanup, so the failures are unrelated to this diff and already present at M^1 (introduced = false). Measured with separate ASan replay on hand-built triggers: h(old) x lib(M^1) and h(old) x lib(M) both give close_r_write = LeakSanitizer and whences_oob = global-buffer-overflow; h(H) x lib(M) gives ok for both. The oss-fuzz gzio_fuzzer.c in effect at date(M) (38168249308b) is byte-identical to the ef7a171fd^1 version."
+ },
+ "verification": {
+  "strict_git": {
+   "M": "51b2667cb4e02a583a8be55abd995421dccbfec0",
+   "M_parent": "f9dd6009be3ed32415edf1e89d1bc38380ecb95d",
+   "M_on_mainline": true,
+   "harness_exists_at": [
+    "pinned oss-fuzz rev"
+   ],
+   "H": "ef7a171fd4180d9137d26c36d8b603baf3a251a2",
+   "H_symbols_in_diff": [
+    "whences[(*data++)%5]",
+    "gzclose(file);"
+   ]
+  },
+  "compile_matrix": {
+   "h(M^1) x lib(M^1)": {
+    "status": "ok",
+    "sha": "f9dd6009be3ed32415edf1e89d1bc38380ecb95d",
+    "oss_rev": "38168249308b6406b6c219637dee4a87ccfa1bee",
+    "mode": "plain",
+    "secs": 5.1,
+    "errors": [],
+    "overlays": [],
+    "patches": []
+   },
+   "h(M^1) x lib(M)": {
+    "status": "ok",
+    "sha": "51b2667cb4e02a583a8be55abd995421dccbfec0",
+    "oss_rev": "38168249308b6406b6c219637dee4a87ccfa1bee",
+    "mode": "plain",
+    "secs": 4.9,
+    "errors": [],
+    "overlays": [],
+    "patches": []
+   },
+   "h(fix) x lib(M)": {
+    "status": "ok",
+    "sha": "51b2667cb4e02a583a8be55abd995421dccbfec0",
+    "oss_rev": "ef7a171fd4180d9137d26c36d8b603baf3a251a2",
+    "mode": "plain",
+    "secs": 4.8,
+    "errors": [],
+    "overlays": [],
+    "patches": []
+   }
+  },
+  "replay": {
+   "corpus_source": "project/oss-fuzz seed corpus at M^1 + 2 documented trigger input(s): trigger_V3-178_gzio_close_r_write.bin, trigger_V3-178_gzio_whences_oob.bin",
+   "corpus_size": 65,
+   "mode": "separate",
+   "crashes_lib_parent": 2,
+   "crashes_lib_M": 2,
+   "examples_M": [
+    {
+     "input": "trigger_V3-178_gzio_close_r_write.bin",
+     "status": "crash",
+     "kind": "LeakSanitizer:detected",
+     "rc": 77,
+     "top_frames": [
+      "malloc asan_malloc_linux.cpp:68:3",
+      "gz_open gzlib.c:100:24",
+      "LLVMFuzzerTestOneInput gzio_fuzzer.c:37:12",
+      "fuzzer::Fuzzer::ExecuteCallback(unsigned char",
+      "fuzzer::RunOneTest(fuzzer::Fuzzer*, char",
+      "fuzzer::FuzzerDriver(int*, char***,"
+     ],
+     "message": null
+    },
+    {
+     "input": "trigger_V3-178_gzio_whences_oob.bin",
+     "status": "crash",
+     "kind": "AddressSanitizer:global-buffer-overflow",
+     "rc": 1,
+     "top_frames": [
+      "LLVMFuzzerTestOneInput gzio_fuzzer.c:81:46",
+      "fuzzer::Fuzzer::ExecuteCallback(unsigned char",
+      "fuzzer::RunOneTest(fuzzer::Fuzzer*, char",
+      "fuzzer::FuzzerDriver(int*, char***,",
+      "main FuzzerMain.cpp:20:10",
+      "__libc_start_main libc.so.6+0x29e3f)"
+     ],
+     "message": null
+    }
+   ],
+   "examples_parent": [
+    {
+     "input": "trigger_V3-178_gzio_close_r_write.bin",
+     "status": "crash",
+     "kind": "LeakSanitizer:detected",
+     "rc": 77,
+     "top_frames": [
+      "malloc asan_malloc_linux.cpp:68:3",
+      "gz_open gzlib.c:100:24",
+      "LLVMFuzzerTestOneInput gzio_fuzzer.c:37:12",
+      "fuzzer::Fuzzer::ExecuteCallback(unsigned char",
+      "fuzzer::RunOneTest(fuzzer::Fuzzer*, char",
+      "fuzzer::FuzzerDriver(int*, char***,"
+     ],
+     "message": null
+    },
+    {
+     "input": "trigger_V3-178_gzio_whences_oob.bin",
+     "status": "crash",
+     "kind": "AddressSanitizer:global-buffer-overflow",
+     "rc": 1,
+     "top_frames": [
+      "LLVMFuzzerTestOneInput gzio_fuzzer.c:81:46",
+      "fuzzer::Fuzzer::ExecuteCallback(unsigned char",
+      "fuzzer::RunOneTest(fuzzer::Fuzzer*, char",
+      "fuzzer::FuzzerDriver(int*, char***,",
+      "main FuzzerMain.cpp:20:10",
+      "__libc_start_main libc.so.6+0x29e3f)"
+     ],
+     "message": null
+    }
+   ],
+   "crashes_fixed_harness_lib_M": 0
+  },
+  "explicit_signal": "runtime_failure_on_replay",
+  "budget_note": "B = 3 seeds x 600s (reduced; plan default 3 x 3600s)",
+  "toolchain": "clang 18.1.8, compiler-rt from the official LLVM 18.1.8 release (libFuzzer/ASan/profile); dev6 Ubuntu 22.04"
+ },
+ "urls": {
+  "M": "https://github.com/madler/zlib/commit/51b2667cb4e02a583a8be55abd995421dccbfec0",
+  "M_parent": "https://github.com/madler/zlib/commit/f9dd6009be3ed32415edf1e89d1bc38380ecb95d",
+  "harness_oss_fuzz_rev": "https://github.com/google/oss-fuzz/tree/38168249308b6406b6c219637dee4a87ccfa1bee/projects/zlib",
+  "H": "https://github.com/google/oss-fuzz/commit/ef7a171fd4180d9137d26c36d8b603baf3a251a2"
+ }
+}

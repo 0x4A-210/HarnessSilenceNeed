@@ -1,0 +1,174 @@
+{
+ "schema": "3.0",
+ "id": "V3-124",
+ "label": "positive",
+ "need_visibility": "explicit",
+ "degradation_type": "lifecycle",
+ "introduced_by_this_change": false,
+ "discovery_route": "fix_anchored",
+ "gt_source": "oss_fuzz_fix",
+ "change_origin": "real_commit",
+ "canonical_repo": "https://github.com/libevent/libevent",
+ "event_key": {
+  "harness": "projects/libevent/http_fuzzer.cc",
+  "gap_signature": "sha256:696303bc48ae07742eb849b4d3c8fa67cf063d3a3dbc1562f5785765cae38f45"
+ },
+ "uniqueness": {
+  "patch_id": "2508a5147455d5ebb268c87c5bc54fb5c8a67bc4"
+ },
+ "gap": {
+  "lines": [],
+  "branches": [],
+  "blockers": [
+   {
+    "kind": "unchecked_resource_lifetime",
+    "detail": "projects/libevent/http_fuzzer.cc at the pinned oss-fuzz rev f724cfcbe calls `evhttp_htmlescape(s1.c_str());` and discards the returned heap string. evhttp_htmlescape always allocates a new escaped copy, so every input that gets past the size/header-size early returns (size >= 5, maxHeaderSize >= 0) leaks one allocation. Under the oss-fuzz ASan build LeakSanitizer reports a direct leak and exits 77 for those inputs. H (eb1862cc1, 'libevent: fix leak in fuzzer', oss-fuzz PR #11054) stores the result in tmp_escaped and frees it; the same corpus then replays cleanly."
+   }
+  ]
+ },
+ "evidence": [
+  "M (0797e207) touches only ws.c (one line, the unaligned mask read replaced by memcpy) and does not touch any fuzzer or build script",
+  "the pinned oss-fuzz rev f724cfcbe (H^1) http_fuzzer.cc contains `evhttp_htmlescape(s1.c_str());` with the return value discarded; the call is reached for every input with size >= 5 and maxHeaderSize >= 0 (the only early returns before it)",
+  "manual ASan replay of crafted inputs on lib(M) exits 77 with `ERROR: LeakSanitizer: detected memory leaks` and `SUMMARY: AddressSanitizer: N byte(s) leaked in 1 allocation(s)`",
+  "H (eb1862cc1) diff is exactly projects/libevent/http_fuzzer.cc and replaces the discarded call with `char *tmp_escaped = evhttp_htmlescape(...); if (tmp_escaped != NULL) free(tmp_escaped);`",
+  "the leak is entirely harness-side (the allocated buffer is the escaped copy made by evhttp_htmlescape and never stored), so it is independent of the library commit M"
+ ],
+ "rationale": {
+  "zh": "本次提交 M（0797e207，2023-09-02，Fixed misaligned address access）是真实的库代码改动：ws.c 的 get_ws_frame 把 `*((unsigned int *)(in_buffer + pos))` 换成 `memcpy(&mask, in_buffer + pos, sizeof(mask))`，修正未对齐读取，不涉及任何 harness 文件（libevent 的 fuzz 目标不在库仓库里，而在 oss-fuzz 的 projects/libevent/ 下）。本样例把 harness 固定在 oss-fuzz rev f724cfcbe（H^1，2023-10-01，libevent: extend fuzzing suite）：该版 http_fuzzer.cc 在解析完请求后调用 `evhttp_htmlescape(s1.c_str());` 但丢弃返回的堆字符串；evhttp_htmlescape 总会新分配一份转义结果，因此所有通过 `size >= 5`、`maxHeaderSize >= 0` 早退判断的输入每次都会泄漏一块内存。用 M^1 语料在 oss-fuzz ASan 构建上回放时，lib(M^1) 与 lib(M) 都有输入被 LeakSanitizer 判为 direct leak 并以 77 退出——这是 harness 自身的资源生命周期错误，早于 M 存在且与 M 无关（M 只改 ws.c，与 http_fuzzer 的调用路径无交集），故 introduced=false。维护者 H（eb1862cc1，2023-10-01，libevent: fix leak in fuzzer，#11054）把返回值存入 tmp_escaped 并 free，同一语料在修复后的 harness 上不再出现泄漏崩溃。",
+  "en": "Commit M (0797e207, 2023-09-02, 'Fixed misaligned address access') is a real library change: get_ws_frame in ws.c replaces `*((unsigned int *)(in_buffer + pos))` with `memcpy(&mask, in_buffer + pos, sizeof(mask))` to avoid the unaligned read. It touches no harness file (libevent's fuzz targets live in oss-fuzz under projects/libevent/, not in the library repo). This sample pins the harness at oss-fuzz rev f724cfcbe (H^1, 2023-10-01, 'libevent: extend fuzzing suite'). That http_fuzzer.cc calls `evhttp_htmlescape(s1.c_str());` after parsing and discards the returned heap string; evhttp_htmlescape always allocates a fresh escaped copy, so every input that passes the early returns (size >= 5, maxHeaderSize >= 0) leaks one allocation. Replaying the M^1 corpus on the oss-fuzz ASan build, inputs crash with a LeakSanitizer direct leak and exit code 77 at both lib(M^1) and lib(M): a harness-side resource-lifetime defect that exists before M and is unrelated to it (M only edits ws.c, disjoint from the http_fuzzer call path), hence introduced=false. The maintainer fix H (eb1862cc1, 2023-10-01, 'libevent: fix leak in fuzzer', oss-fuzz PR #11054) stores the result in tmp_escaped and frees it; the same corpus no longer reports leak crashes with the fixed harness."
+ },
+ "verification": {
+  "strict_git": {
+   "M": "0797e207839f7cfe1333474dac1745a0973b7a2f",
+   "M_parent": "f39ad1c4943dda3bb73dbc7c4834de2e639f8cf8",
+   "M_on_mainline": true,
+   "oss_harness_note": [
+    "projects/libevent/http_fuzzer.cc at date(M^1) differs from pinned rev; pinned rev used for both",
+    "projects/libevent/http_fuzzer.cc at date(M) differs from pinned rev; pinned rev used for both"
+   ],
+   "harness_exists_at": [
+    "pinned oss-fuzz rev"
+   ],
+   "H": "eb1862cc1373cecd35def6a3b1ea5fda3f455945",
+   "H_symbols_in_diff": [
+    "free(tmp_escaped)"
+   ]
+  },
+  "compile_matrix": {
+   "h(M^1) x lib(M^1)": {
+    "status": "ok",
+    "sha": "f39ad1c4943dda3bb73dbc7c4834de2e639f8cf8",
+    "oss_rev": "f724cfcbe1b23980d1ca6c168cdca51eeda19698",
+    "mode": "plain",
+    "secs": 47.9,
+    "errors": [
+     "/da4/xinshaohan-TempWillDelSoon/C301/hd/cache/b_libevent_6f85c6aa5bf0a607.work/src/buffer_fuzzer.cc:26:10: fatal error: 'util-internal.h' file not found",
+     "1 error generated.",
+     "/da4/xinshaohan-TempWillDelSoon/C301/hd/cache/b_libevent_6f85c6aa5bf0a607.work/src/utils_fuzzer.cc:23:10: fatal error: 'util-internal.h' file not found",
+     "1 error generated."
+    ],
+    "overlays": [],
+    "patches": []
+   },
+   "h(M^1) x lib(M)": {
+    "status": "ok",
+    "sha": "0797e207839f7cfe1333474dac1745a0973b7a2f",
+    "oss_rev": "f724cfcbe1b23980d1ca6c168cdca51eeda19698",
+    "mode": "plain",
+    "secs": 48.6,
+    "errors": [
+     "/da4/xinshaohan-TempWillDelSoon/C301/hd/cache/b_libevent_29101a95ecf2c14d.work/src/buffer_fuzzer.cc:26:10: fatal error: 'util-internal.h' file not found",
+     "1 error generated.",
+     "/da4/xinshaohan-TempWillDelSoon/C301/hd/cache/b_libevent_29101a95ecf2c14d.work/src/utils_fuzzer.cc:23:10: fatal error: 'util-internal.h' file not found",
+     "1 error generated."
+    ],
+    "overlays": [],
+    "patches": []
+   },
+   "h(fix) x lib(M)": {
+    "status": "ok",
+    "sha": "0797e207839f7cfe1333474dac1745a0973b7a2f",
+    "oss_rev": "eb1862cc1373cecd35def6a3b1ea5fda3f455945",
+    "mode": "plain",
+    "secs": 48.3,
+    "errors": [
+     "/da4/xinshaohan-TempWillDelSoon/C301/hd/cache/b_libevent_e07cc104e0c04698.work/src/buffer_fuzzer.cc:26:10: fatal error: 'util-internal.h' file not found",
+     "1 error generated.",
+     "/da4/xinshaohan-TempWillDelSoon/C301/hd/cache/b_libevent_e07cc104e0c04698.work/src/utils_fuzzer.cc:23:10: fatal error: 'util-internal.h' file not found",
+     "1 error generated."
+    ],
+    "overlays": [],
+    "patches": []
+   }
+  },
+  "replay": {
+   "corpus_source": "seed corpus (0) + 300 s libFuzzer on M^1 (seed 7, 5251695 execs)",
+   "corpus_size": 668,
+   "mode": "separate",
+   "crashes_lib_parent": 599,
+   "crashes_lib_M": 599,
+   "examples_M": [
+    {
+     "input": "00015ccd13623a43687e92feb84a8522d88a5750",
+     "status": "crash",
+     "kind": "LeakSanitizer:detected",
+     "rc": 77,
+     "top_frames": [],
+     "message": null
+    },
+    {
+     "input": "0050f077f00ede85f5b1940018a6364beaf47425",
+     "status": "crash",
+     "kind": "LeakSanitizer:detected",
+     "rc": 77,
+     "top_frames": [],
+     "message": null
+    },
+    {
+     "input": "01105bc36032be187354f36286df4541a545576b",
+     "status": "crash",
+     "kind": "LeakSanitizer:detected",
+     "rc": 77,
+     "top_frames": [],
+     "message": null
+    }
+   ],
+   "examples_parent": [
+    {
+     "input": "00015ccd13623a43687e92feb84a8522d88a5750",
+     "status": "crash",
+     "kind": "LeakSanitizer:detected",
+     "rc": 77,
+     "top_frames": [],
+     "message": null
+    },
+    {
+     "input": "0050f077f00ede85f5b1940018a6364beaf47425",
+     "status": "crash",
+     "kind": "LeakSanitizer:detected",
+     "rc": 77,
+     "top_frames": [],
+     "message": null
+    },
+    {
+     "input": "01105bc36032be187354f36286df4541a545576b",
+     "status": "crash",
+     "kind": "LeakSanitizer:detected",
+     "rc": 77,
+     "top_frames": [],
+     "message": null
+    }
+   ],
+   "crashes_fixed_harness_lib_M": 0
+  },
+  "explicit_signal": "runtime_failure_on_replay",
+  "budget_note": "B = 3 seeds x 600s (reduced; plan default 3 x 3600s)",
+  "toolchain": "clang 18.1.8, compiler-rt from the official LLVM 18.1.8 release (libFuzzer/ASan/profile); dev6 Ubuntu 22.04"
+ },
+ "urls": {
+  "M": "https://github.com/libevent/libevent/commit/0797e207839f7cfe1333474dac1745a0973b7a2f",
+  "M_parent": "https://github.com/libevent/libevent/commit/f39ad1c4943dda3bb73dbc7c4834de2e639f8cf8",
+  "harness_oss_fuzz_rev": "https://github.com/google/oss-fuzz/tree/f724cfcbe1b23980d1ca6c168cdca51eeda19698/projects/libevent",
+  "H": "https://github.com/google/oss-fuzz/commit/eb1862cc1373cecd35def6a3b1ea5fda3f455945"
+ }
+}

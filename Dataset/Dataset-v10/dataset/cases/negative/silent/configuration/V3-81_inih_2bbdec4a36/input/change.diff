@@ -1,0 +1,103 @@
+diff --git a/README.md b/README.md
+index 8db89d700e1c2a4f168c0df3a66631d2e32da936..12774586791e0e84cbe5dfc0a4f2a6afc480c71d 100644
+--- a/README.md
++++ b/README.md
+@@ -33,6 +33,7 @@ You can control various aspects of inih using preprocessor defines:
+ 
+   * **Stack vs heap:** By default, inih creates a fixed-sized line buffer on the stack. To allocate on the heap using `malloc` instead, specify `-DINI_USE_STACK=0`.
+   * **Maximum line length:** The default maximum line length (for stack or heap) is 200 bytes. To override this, add something like `-DINI_MAX_LINE=1000`. Note that `INI_MAX_LINE` must be 3 more than the longest line (due to `\r`, `\n`, and the NUL).
++  * **Maximum section and name length:** Section names and property names are stored in fixed-size buffers of `INI_MAX_SECTION` and `INI_MAX_NAME` bytes respectively (both default to 50, including the NUL). Longer names are silently truncated. To override, add something like `-DINI_MAX_SECTION=256` or `-DINI_MAX_NAME=256`. Both values are exposed in `ini.h`.
+   * **Initial malloc size:** `INI_INITIAL_ALLOC` specifies the initial malloc size when using the heap. It defaults to 200 bytes.
+   * **Allow realloc:** By default when using the heap (`-DINI_USE_STACK=0`), inih allocates a fixed-sized buffer of `INI_INITIAL_ALLOC` bytes. To allow this to grow to `INI_MAX_LINE` bytes, doubling if needed, set `-DINI_ALLOW_REALLOC=1`.
+   * **Custom allocator:** By default when using the heap, the standard library's `malloc`, `free`, and `realloc` functions are used; to use a custom allocator, specify `-DINI_CUSTOM_ALLOCATOR=1` (and `-DINI_USE_STACK=0`). You must define and link functions named `ini_malloc`, `ini_free`, and (if `INI_ALLOW_REALLOC` is set) `ini_realloc`, which must have the same signatures as the `stdlib.h` memory allocation functions.
+diff --git a/ini.c b/ini.c
+index 6f0919d8e98d615cab4fc9a72b13cd3dcf4ff642..5586fc97d99bc4cf5bfc3ce07a4a8cdae1948561 100644
+--- a/ini.c
++++ b/ini.c
+@@ -36,9 +36,6 @@ void* ini_realloc(void* ptr, size_t size);
+ #endif
+ #endif
+ 
+-#define MAX_SECTION 50
+-#define MAX_NAME 50
+-
+ /* Used by ini_parse_string() to keep track of string parsing state. */
+ typedef struct {
+     const char* ptr;
+@@ -109,9 +106,9 @@ int ini_parse_stream(ini_reader reader, void* stream, ini_handler handler,
+ #if INI_ALLOW_REALLOC && !INI_USE_STACK
+     char* new_line;
+ #endif
+-    char section[MAX_SECTION] = "";
++    char section[INI_MAX_SECTION] = "";
+ #if INI_ALLOW_MULTILINE
+-    char prev_name[MAX_NAME] = "";
++    char prev_name[INI_MAX_NAME] = "";
+ #endif
+ 
+     size_t offset;
+diff --git a/ini.h b/ini.h
+index 07aa7f48f0cdd1afc1d267fbd0c4fb0b1f3577c8..5c44bec3b14539277b71f8d952ae8e3b93f19783 100644
+--- a/ini.h
++++ b/ini.h
+@@ -141,6 +141,20 @@ INI_API int ini_parse_string_length(const char* string, size_t length, ini_handl
+ #define INI_MAX_LINE 200
+ #endif
+ 
++/* Maximum size in bytes, including the NUL terminator, of a "[section]" name.
++   A longer name is silently truncated to fit, so a caller that cannot tolerate
++   truncation must size this above its longest valid name and reject a name
++   whose length reaches INI_MAX_SECTION - 1. */
++#ifndef INI_MAX_SECTION
++#define INI_MAX_SECTION 50
++#endif
++
++/* Maximum size in bytes, including the NUL terminator, of a "name" in a
++   name=value pair. Longer names are truncated as above. */
++#ifndef INI_MAX_NAME
++#define INI_MAX_NAME 50
++#endif
++
+ /* Nonzero to allow heap line buffer to grow via realloc(), zero for a
+    fixed-size buffer of INI_MAX_LINE bytes. Only applies if INI_USE_STACK is
+    zero. */
+diff --git a/meson.build b/meson.build
+index 3e1bd684f979519d5d18dff6dd80baab3ba665c8..3f5d86ccadd605cf2671c1efb529aa1a74faa3ee 100644
+--- a/meson.build
++++ b/meson.build
+@@ -50,6 +50,14 @@ else
+     if max_line_length != 200
+         arg_static += ['-DINI_MAX_LINE=' + max_line_length.to_string()]
+     endif
++    max_section_length = get_option('max_section_length')
++    if max_section_length != 50
++        arg_static += ['-DINI_MAX_SECTION=' + max_section_length.to_string()]
++    endif
++    max_name_length = get_option('max_name_length')
++    if max_name_length != 50
++        arg_static += ['-DINI_MAX_NAME=' + max_name_length.to_string()]
++    endif
+     initial_malloc_size = get_option('initial_malloc_size')
+     if initial_malloc_size != 200
+         arg_static += ['-DINI_INITIAL_ALLOC=' + initial_malloc_size.to_string()]
+diff --git a/meson_options.txt b/meson_options.txt
+index cb14fc56a97f548ab806ad29f479dc9e887ce8b4..d69c074a2e2dcec1d42ad8b9c88be9d19f364beb 100644
+--- a/meson_options.txt
++++ b/meson_options.txt
+@@ -63,6 +63,16 @@ option('max_line_length',
+   value : 200,
+   description : 'maximum line length in bytes'
+ )
++option('max_section_length',
++  type : 'integer',
++  value : 50,
++  description : 'size in bytes of the section name buffer, including the NUL terminator'
++)
++option('max_name_length',
++  type : 'integer',
++  value : 50,
++  description : 'size in bytes of the property name buffer, including the NUL terminator'
++)
+ option('initial_malloc_size',
+   type : 'integer',
+   value : 200,
