@@ -1,0 +1,1534 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 2ad0a2e45c7d85c597b4d3117225ae4ddb76fd6b..830a7684db8ca4866dee86ff559b0947418630fa 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -12,6 +12,9 @@
+ # See the License for the specific language governing permissions and
+ # limitations under the License.!
+ 
++# ==============================================================================
++# 1. Project Initialization & Policies
++# ==============================================================================
+ cmake_minimum_required(VERSION 3.14 FATAL_ERROR)
+ file(STRINGS "VERSION.txt" SPM_VERSION)
+ message(STATUS "VERSION: ${SPM_VERSION}")
+@@ -22,55 +25,46 @@ endif()
+ 
+ project(sentencepiece VERSION ${SPM_VERSION} LANGUAGES C CXX)
+ 
+-set(CMAKE_POSITION_INDEPENDENT_CODE ON)
++if(CMAKE_PROJECT_NAME STREQUAL PROJECT_NAME)
++  set(SPM_IS_TOP_LEVEL TRUE)
++else()
++  set(SPM_IS_TOP_LEVEL FALSE)
++endif()
+ 
++if(SPM_IS_TOP_LEVEL AND NOT CMAKE_BUILD_TYPE)
++  set(CMAKE_BUILD_TYPE Release CACHE STRING "Choose the type of build." FORCE)
++endif()
++
++# ==============================================================================
++# 2. Build Options & Provider Cache Variables
++# ==============================================================================
+ if(WIN32)
+   option(SPM_ENABLE_SHARED "Builds shared libraries in addition to static libraries." OFF)
+ else()
+   option(SPM_ENABLE_SHARED "Builds shared libraries in addition to static libraries." ON)
+ endif()
+ option(SPM_BUILD_TEST "Builds test binaries." OFF)
++option(SPM_ENABLE_BENCHMARK "Build benchmark programs" OFF)
+ option(SPM_ENABLE_TCMALLOC "Enable TCMalloc if available." ON)
+ option(SPM_TCMALLOC_STATIC "Link static library of TCMALLOC." OFF)
+-option(SPM_ENABLE_MSVC_MT_BUILD, "Use /MT flag in MSVC build" OFF)
+-option(SPM_CROSS_SYSTEM_PROCESSOR, "Override system processor" "")
+-option(SPM_DISABLE_EMBEDDED_DATA, "Disable to embed pre-compiled data." OFF)
+-option(SPM_ENABLE_BENCHMARK "Build benchmark programs" OFF)
+-option(SPM_NLCODEC_BPE
+-       "Build the NLCodec fast BPE trainer from contrib/nlcodec (adds --nlcodec_bpe flag)."
+-       OFF)
++option(SPM_ENABLE_NFKC_COMPILE "Compile NFKC tables using ICU" OFF)
++option(SPM_ENABLE_MSVC_MT_BUILD "Use /MT flag in MSVC build" OFF)
++option(SPM_DISABLE_EMBEDDED_DATA "Disable to embed pre-compiled data." OFF)
++option(SPM_NLCODEC_BPE "Build the NLCodec fast BPE trainer from contrib/nlcodec (adds --nlcodec_bpe flag)." OFF)
++option(SPM_CROSS_SYSTEM_PROCESSOR "Override system processor" "")
+ 
+-set(SPM_PROTOBUF_PROVIDER "module" CACHE STRING "Provider of protobuf library")
+-set_property(CACHE SPM_PROTOBUF_PROVIDER PROPERTY STRINGS "module" "package")
+ set(SPM_ABSL_PROVIDER "module" CACHE STRING "Provider of absl library")
+ set_property(CACHE SPM_ABSL_PROVIDER PROPERTY STRINGS "module" "package")
+ 
+-if(CMAKE_PROJECT_NAME STREQUAL PROJECT_NAME)
+-  set(SPM_IS_TOP_LEVEL TRUE)
+-else()
+-  set(SPM_IS_TOP_LEVEL FALSE)
+-endif()
+-
+-if(SPM_IS_TOP_LEVEL AND NOT CMAKE_BUILD_TYPE)
+-  set(CMAKE_BUILD_TYPE Release CACHE STRING "Choose the type of build." FORCE)
+-endif()
+-
+-add_compile_definitions($<$<CONFIG:Release>:NDEBUG>)
+-
+-if (SPM_ENABLE_SHARED AND NOT WIN32)
+- set(CMAKE_POSITION_INDEPENDENT_CODE ON)
+-endif()
+-
+-# Includes processor name to avoid conflicts.
+-set(CPACK_PACKAGE_FILE_NAME
+-    "sentencepiece-${SPM_VERSION}-${CMAKE_SYSTEM_NAME}-${CMAKE_SYSTEM_PROCESSOR}")
++set(SPM_PROTOBUF_PROVIDER "module" CACHE STRING "Provider of protobuf library")
++set_property(CACHE SPM_PROTOBUF_PROVIDER PROPERTY STRINGS "module" "package")
+ 
+-if (SPM_CROSS_SYSTEM_PROCESSOR)
+- set(CMAKE_SYSTEM_PROCESSOR ${SPM_CROSS_SYSTEM_PROCESSOR})
+- set(CMAKE_CROSSCOMPILING TRUE)
+-endif()
++# ==============================================================================
++# 3. Compiler Flags, C++ Standard & Platform Configurations
++# ==============================================================================
++set(CMAKE_POSITION_INDEPENDENT_CODE ON)
+ 
+-# MSVC C++20 STL has a bug with Protobuf v25.6's UntypedMessage in
++# MSVC C++20 STL has an issue with Protobuf v25.6's UntypedMessage in
+ # std::variant (error C2139). Use C++17 under MSVC for Abseil and Protobuf.
+ # See: https://github.com/protocolbuffers/protobuf/issues/21310
+ if (MSVC)
+@@ -80,6 +74,8 @@ else()
+ endif()
+ set(CMAKE_CXX_STANDARD_REQUIRED ON)
+ 
++add_compile_definitions($<$<CONFIG:Release>:NDEBUG>)
++
+ if((CMAKE_CXX_COMPILER_ID STREQUAL "Clang" AND
+      CMAKE_CXX_COMPILER_VERSION VERSION_GREATER 10.0) OR
+    (CMAKE_CXX_COMPILER_ID STREQUAL "GNU" AND
+@@ -87,40 +83,8 @@ if((CMAKE_CXX_COMPILER_ID STREQUAL "Clang" AND
+   string(APPEND CMAKE_CXX_FLAGS " -fmacro-prefix-map=${CMAKE_SOURCE_DIR}/=''")
+ endif()
+ 
+-if (NOT DEFINED CMAKE_INSTALL_BINDIR)
+-  set(CMAKE_INSTALL_BINDIR bin)
+-endif()
+-
+-if (NOT DEFINED CMAKE_INSTALL_LIBDIR)
+-  set(CMAKE_INSTALL_LIBDIR lib)
+-endif()
+-
+-if (NOT DEFINED CMAKE_INSTALL_INCLUDEDIR)
+-  set(CMAKE_INSTALL_INCLUDEDIR include)
+-endif()
+-
+-if (UNIX)
+-  include(GNUInstallDirs)
+-  set(prefix ${CMAKE_INSTALL_PREFIX})
+-  set(exec_prefix "\${prefix}")
+-  set(libdir "\${exec_prefix}/${CMAKE_INSTALL_LIBDIR}")
+-  set(includedir "\${prefix}/${CMAKE_INSTALL_INCLUDEDIR}")
+-else()
+-  set(prefix ${CMAKE_INSTALL_PREFIX})
+-  set(exec_prefix "\${prefix}")
+-  set(libdir "\${exec_prefix}/lib")
+-  set(includedir "\${prefix}/include")
+-endif()
+-set(GNUCXX_STD_SUPPORT_VERSION "4.3")
+-
+-if(${CMAKE_SYSTEM_NAME} STREQUAL "FreeBSD")
+-add_definitions(-D_FREEBSD)
+-endif()
+-
+-if (SPM_PROTOBUF_PROVIDER STREQUAL "module" OR SPM_PROTOBUF_PROVIDER STREQUAL "package")
+-  set(libprotobuf_lite "protobuf-lite")
+-else()
+-  set(libprotobuf_lite "")
++if(CMAKE_SYSTEM_NAME STREQUAL "FreeBSD")
++  add_definitions(-D_FREEBSD)
+ endif()
+ 
+ if (MSVC)
+@@ -140,6 +104,10 @@ if (MSVC)
+   endif()
+ endif()
+ 
++if (NOT MSVC)
++  add_compile_options("-Wno-deprecated-declarations")
++endif()
++
+ if (APPLE)
+   set(CMAKE_MACOSX_RPATH ON)
+   set(CMAKE_SKIP_BUILD_RPATH FALSE)
+@@ -152,68 +120,67 @@ if (APPLE)
+   endif()
+ endif()
+ 
+-# Add -latomic on riscv64
+-if (CMAKE_SYSTEM_PROCESSOR STREQUAL "riscv64")
+-  string(APPEND CMAKE_C_STANDARD_LIBRARIES " -latomic")
+-  string(APPEND CMAKE_CXX_STANDARD_LIBRARIES " -latomic")
++if (SPM_CROSS_SYSTEM_PROCESSOR)
++  set(CMAKE_SYSTEM_PROCESSOR ${SPM_CROSS_SYSTEM_PROCESSOR})
++  set(CMAKE_CROSSCOMPILING TRUE)
+ endif()
+ 
+-# SPDX-License-Identifier: (MIT OR CC0-1.0)
+-# Copyright 2020 Jan Tojnar
+-# https://github.com/jtojnar/cmake-snips
+-#
+-# Modelled after Python’s os.path.join
+-# https://docs.python.org/3.7/library/os.path.html#os.path.join
+-# Windows not supported
+-function(join_paths joined_path first_path_segment)
+-    set(temp_path "${first_path_segment}")
+-    foreach(current_segment IN LISTS ARGN)
+-        if(NOT ("${current_segment}" STREQUAL ""))
+-            if(IS_ABSOLUTE "${current_segment}")
+-                set(temp_path "${current_segment}")
+-            else()
+-                set(temp_path "${temp_path}/${current_segment}")
+-            endif()
+-        endif()
+-    endforeach()
+-    set(${joined_path} "${temp_path}" PARENT_SCOPE)
+-endfunction()
+-
+-join_paths(libdir_for_pc_file "\${exec_prefix}" "${CMAKE_INSTALL_LIBDIR}")
+-join_paths(includedir_for_pc_file "\${prefix}" "${CMAKE_INSTALL_INCLUDEDIR}")
+-join_paths(datadir_for_pc_file "\${prefix}" "${CMAKE_INSTALL_DATADIR}" "sentencepiece")
++if (SPM_DISABLE_EMBEDDED_DATA)
++  add_compile_definitions(DISABLE_EMBEDDED_DATA)
++endif()
+ 
+-join_paths(datadir_for_config_file "${prefix}" "${CMAKE_INSTALL_DATADIR}" "sentencepiece")
+-set(INSTALL_DATADIR ${datadir_for_config_file})
++# ==============================================================================
++# 4. External Dependencies & Third-Party Packages
++# ==============================================================================
+ 
+-configure_file("${PROJECT_SOURCE_DIR}/config.h.in" "config.h")
+-configure_file("${PROJECT_SOURCE_DIR}/sentencepiece.pc.in" "sentencepiece.pc" @ONLY)
++# Threads
++find_package(Threads REQUIRED)
+ 
+-if (NOT MSVC)
+-  add_compile_options("-Wno-deprecated-declarations")
+-  install(FILES "${CMAKE_CURRENT_BINARY_DIR}/sentencepiece.pc" DESTINATION ${CMAKE_INSTALL_LIBDIR}/pkgconfig)
++# OpenMP
++find_package(OpenMP)
++if (OpenMP_FOUND)
++  add_compile_definitions(LIBSAIS_OPENMP)
+ endif()
+ 
+-include_directories(${CMAKE_CURRENT_SOURCE_DIR} ${PROJECT_BINARY_DIR})
++# ICU (for NFKC character table compilation)
++if (SPM_ENABLE_NFKC_COMPILE)
++  find_package(ICU 4.4 COMPONENTS i18n data uc REQUIRED)
++  add_compile_definitions(ENABLE_NFKC_COMPILE)
++endif()
+ 
+-if (SPM_BUILD_TEST)
+-  enable_testing()
+-  set(INSTALL_GTEST OFF CACHE BOOL "Disable installation of googletest" FORCE)
+-  include(FetchContent)
+-  FetchContent_Declare(
+-    googletest
+-    GIT_REPOSITORY https://github.com/google/googletest.git
+-    GIT_TAG v1.18.0
+-    GIT_SHALLOW TRUE
+-  )
+-  FetchContent_MakeAvailable(googletest)
++# TCMalloc
++if (SPM_ENABLE_TCMALLOC)
++  if (SPM_TCMALLOC_STATIC)
++    find_library(TCMALLOC_LIB NAMES libtcmalloc_minimal.a)
++  else()
++    find_library(TCMALLOC_LIB NAMES tcmalloc_minimal)
++  endif()
++  if (TCMALLOC_LIB)
++    message(STATUS "Found TCMalloc: ${TCMALLOC_LIB}")
++    add_compile_options(-fno-builtin-malloc -fno-builtin-calloc -fno-builtin-realloc -fno-builtin-free)
++  else()
++    message(STATUS "Not Found TCMalloc: ${TCMALLOC_LIB}")
++  endif()
+ endif()
+ 
+-if (SPM_DISABLE_EMBEDDED_DATA)
+- file(GLOB EMBEDDED_DATA_FILES "${CMAKE_CURRENT_SOURCE_DIR}/data/*.bin")
+- install(FILES ${EMBEDDED_DATA_FILES} DESTINATION ${INSTALL_DATADIR})
++# Atomic Library (RISC-V, ARM, MIPS, etc.)
++if (CMAKE_SYSTEM_PROCESSOR STREQUAL "riscv64")
++  string(APPEND CMAKE_C_STANDARD_LIBRARIES " -latomic")
++  string(APPEND CMAKE_CXX_STANDARD_LIBRARIES " -latomic")
++elseif ((${CMAKE_SYSTEM_PROCESSOR} MATCHES "arm") OR
++        (${CMAKE_SYSTEM_PROCESSOR} MATCHES "mips") OR
++        (${CMAKE_SYSTEM_PROCESSOR} MATCHES "m68k") OR
++        (${CMAKE_SYSTEM_PROCESSOR} MATCHES "ppc") OR
++        (${CMAKE_SYSTEM_PROCESSOR} MATCHES "powerpc") OR
++        (${CMAKE_SYSTEM_PROCESSOR} MATCHES "aarch") OR
++        (${CMAKE_SYSTEM_PROCESSOR} MATCHES "sh4"))
++  find_library(ATOMIC_LIB NAMES atomic libatomic.so libatomic.so.1)
++  if (ATOMIC_LIB)
++    message(STATUS "Found atomic: ${ATOMIC_LIB}")
++  endif()
+ endif()
+ 
++# Abseil-cpp
+ if (SPM_ABSL_PROVIDER STREQUAL "module")
+   include(FetchContent)
+   set(ABSL_ENABLE_INSTALL ON CACHE BOOL "Enable abseil install" FORCE)
+@@ -242,6 +209,7 @@ elseif (SPM_ABSL_PROVIDER STREQUAL "package")
+   include_directories(${ABSL_INCLUDE_DIRS})
+ endif()
+ 
++# Protobuf
+ if (SPM_PROTOBUF_PROVIDER STREQUAL "module")
+   include(FetchContent)
+   set(protobuf_BUILD_TESTS OFF CACHE BOOL "Disable protobuf tests" FORCE)
+@@ -284,8 +252,27 @@ if (SPM_PROTOBUF_PROVIDER STREQUAL "module")
+     endif()
+   endif()
+   FetchContent_GetProperties(protobuf SOURCE_DIR protobuf_SOURCE_DIR)
++  set(PROTOBUF_LITE_LIBRARY protobuf::libprotobuf-lite)
++elseif (SPM_PROTOBUF_PROVIDER STREQUAL "package")
++  find_package(Protobuf REQUIRED)
++  set(PROTOBUF_LITE_LIBRARY protobuf::libprotobuf-lite)
+ endif()
+ 
++# Googletest (Testing)
++if (SPM_BUILD_TEST)
++  enable_testing()
++  set(INSTALL_GTEST OFF CACHE BOOL "Disable installation of googletest" FORCE)
++  include(FetchContent)
++  FetchContent_Declare(
++    googletest
++    GIT_REPOSITORY https://github.com/google/googletest.git
++    GIT_TAG v1.18.0
++    GIT_SHALLOW TRUE
++  )
++  FetchContent_MakeAvailable(googletest)
++endif()
++
++# Google Benchmark
+ if(SPM_ENABLE_BENCHMARK)
+   include(FetchContent)
+   set(BENCHMARK_ENABLE_GTEST_TESTS OFF CACHE BOOL "Disable benchmark gtest" FORCE)
+@@ -301,10 +288,87 @@ if(SPM_ENABLE_BENCHMARK)
+   include_directories(${benchmark_SOURCE_DIR}/include)
+ endif()
+ 
++# ==============================================================================
++# 5. Installation Paths & Packaging Configuration (pkg-config, config.h)
++# ==============================================================================
++if (NOT DEFINED CMAKE_INSTALL_BINDIR)
++  set(CMAKE_INSTALL_BINDIR bin)
++endif()
++
++if (NOT DEFINED CMAKE_INSTALL_LIBDIR)
++  set(CMAKE_INSTALL_LIBDIR lib)
++endif()
++
++if (NOT DEFINED CMAKE_INSTALL_INCLUDEDIR)
++  set(CMAKE_INSTALL_INCLUDEDIR include)
++endif()
++
++if (UNIX)
++  include(GNUInstallDirs)
++  set(prefix ${CMAKE_INSTALL_PREFIX})
++  set(exec_prefix "\${prefix}")
++  set(libdir "\${exec_prefix}/${CMAKE_INSTALL_LIBDIR}")
++  set(includedir "\${prefix}/${CMAKE_INSTALL_INCLUDEDIR}")
++else()
++  set(prefix ${CMAKE_INSTALL_PREFIX})
++  set(exec_prefix "\${prefix}")
++  set(libdir "\${exec_prefix}/lib")
++  set(includedir "\${prefix}/include")
++endif()
++
++# Helper function for path concatenation
++function(join_paths joined_path first_path_segment)
++  set(temp_path "${first_path_segment}")
++  foreach(current_segment IN LISTS ARGN)
++    if(NOT ("${current_segment}" STREQUAL ""))
++      if(IS_ABSOLUTE "${current_segment}")
++        set(temp_path "${current_segment}")
++      else()
++        set(temp_path "${temp_path}/${current_segment}")
++      endif()
++    endif()
++  endforeach()
++  set(${joined_path} "${temp_path}" PARENT_SCOPE)
++endfunction()
++
++join_paths(libdir_for_pc_file "\${exec_prefix}" "${CMAKE_INSTALL_LIBDIR}")
++join_paths(includedir_for_pc_file "\${prefix}" "${CMAKE_INSTALL_INCLUDEDIR}")
++join_paths(datadir_for_pc_file "\${prefix}" "${CMAKE_INSTALL_DATADIR}" "sentencepiece")
++join_paths(datadir_for_config_file "${prefix}" "${CMAKE_INSTALL_DATADIR}" "sentencepiece")
++set(INSTALL_DATADIR ${datadir_for_config_file})
++
++if (SPM_PROTOBUF_PROVIDER STREQUAL "module" OR SPM_PROTOBUF_PROVIDER STREQUAL "package")
++  set(libprotobuf_lite "protobuf-lite")
++else()
++  set(libprotobuf_lite "")
++endif()
++
++configure_file("${PROJECT_SOURCE_DIR}/config.h.in" "config.h")
++configure_file("${PROJECT_SOURCE_DIR}/sentencepiece.pc.in" "sentencepiece.pc" @ONLY)
++
++if (NOT MSVC)
++  install(FILES "${CMAKE_CURRENT_BINARY_DIR}/sentencepiece.pc" DESTINATION ${CMAKE_INSTALL_LIBDIR}/pkgconfig)
++endif()
++
++if (SPM_DISABLE_EMBEDDED_DATA)
++  file(GLOB EMBEDDED_DATA_FILES "${CMAKE_CURRENT_SOURCE_DIR}/data/*.bin")
++  install(FILES ${EMBEDDED_DATA_FILES} DESTINATION ${INSTALL_DATADIR})
++endif()
++
++include_directories(${CMAKE_CURRENT_SOURCE_DIR} ${PROJECT_BINARY_DIR})
++
++# ==============================================================================
++# 6. Subdirectories
++# ==============================================================================
+ add_subdirectory(src)
+ add_subdirectory(third_party)
+ 
++# ==============================================================================
++# 7. CPack Packaging
++# ==============================================================================
+ if (SPM_IS_TOP_LEVEL)
++  set(CPACK_PACKAGE_FILE_NAME
++      "sentencepiece-${SPM_VERSION}-${CMAKE_SYSTEM_NAME}-${CMAKE_SYSTEM_PROCESSOR}")
+   set(CPACK_SOURCE_GENERATOR "TXZ")
+   set(CPACK_GENERATOR "7Z")
+   set(CPACK_PACKAGE_VERSION "${SPM_VERSION}")
+diff --git a/src/CMakeLists.txt b/src/CMakeLists.txt
+index d2a187af57f69bab15c6b655be56374e2078b62f..1bbbcc8deebbf12993ffff712154f58519abdbed 100644
+--- a/src/CMakeLists.txt
++++ b/src/CMakeLists.txt
+@@ -12,24 +12,45 @@
+ # See the License for the specific language governing permissions and
+ # limitations under the License.!
+ 
+-list(APPEND SPM_LIBS absl::status)
+-list(APPEND SPM_LIBS absl::status_builder)
+-list(APPEND SPM_LIBS absl::strings)
+-list(APPEND SPM_LIBS absl::flags)
+-list(APPEND SPM_LIBS absl::flags_parse)
+-list(APPEND SPM_LIBS absl::log)
+-list(APPEND SPM_LIBS absl::log_initialize)
+-list(APPEND SPM_LIBS absl::check)
+-list(APPEND SPM_LIBS absl::random_random)
+-list(APPEND SPM_LIBS absl::time)
++# ==============================================================================
++# 1. Target Dependency Libraries (SPM_LIBS)
++# ==============================================================================
++list(APPEND SPM_LIBS
++  absl::status
++  absl::status_builder
++  absl::strings
++  absl::flags
++  absl::flags_parse
++  absl::log
++  absl::log_initialize
++  absl::check
++  absl::random_random
++  absl::time
++  Threads::Threads
++  ${PROTOBUF_LITE_LIBRARY}
++)
++
++if (TARGET utf8_validity)
++  list(APPEND SPM_LIBS utf8_validity)
++endif()
++if (OpenMP_FOUND)
++  list(APPEND SPM_LIBS OpenMP::OpenMP_CXX)
++endif()
++if (SPM_ENABLE_NFKC_COMPILE)
++  list(APPEND SPM_LIBS ICU::i18n ICU::data ICU::uc)
++endif()
++if (TCMALLOC_LIB)
++  list(APPEND SPM_LIBS ${TCMALLOC_LIB})
++endif()
++if (ATOMIC_LIB)
++  list(APPEND SPM_LIBS ${ATOMIC_LIB})
++endif()
+ 
++# ==============================================================================
++# 2. Protocol Buffers Code Generation
++# ==============================================================================
+ if (SPM_PROTOBUF_PROVIDER STREQUAL "module")
+   FetchContent_GetProperties(protobuf SOURCE_DIR protobuf_SOURCE_DIR)
+-  set(PROTOBUF_LITE_LIBRARY protobuf::libprotobuf-lite)
+-  list(APPEND SPM_LIBS ${PROTOBUF_LITE_LIBRARY})
+-  if (TARGET utf8_validity)
+-    list(APPEND SPM_LIBS utf8_validity)
+-  endif()
+   set(PROTOBUF_LITE_SRCS "")
+   include_directories(${CMAKE_CURRENT_BINARY_DIR})
+   include_directories(${protobuf_SOURCE_DIR}/src)
+@@ -66,24 +87,17 @@ if (SPM_PROTOBUF_PROVIDER STREQUAL "module")
+     VERBATIM
+   )
+ elseif (SPM_PROTOBUF_PROVIDER STREQUAL "package")
+-  find_package(Protobuf REQUIRED)
+-  include_directories(${Protobuf_INCLUDE_DIRS})
+   protobuf_generate_cpp(SPM_PROTO_SRCS SPM_PROTO_HDRS sentencepiece.proto)
+   protobuf_generate_cpp(SPM_MODEL_PROTO_SRCS SPM_MODEL_PROTO_HDRS sentencepiece_model.proto)
+   set(PROTOBUF_LITE_SRCS "")
+-  include_directories(${PROTOBUF_INCLUDE_DIR})
+ endif()
+ 
+ include_directories(${CMAKE_CURRENT_BINARY_DIR})
+ include_directories(${CMAKE_CURRENT_SOURCE_DIR}/../third_party)
+ 
+-find_package(OpenMP)
+-if (OpenMP_FOUND)
+-  add_compile_definitions(LIBSAIS_OPENMP)
+-  string(APPEND CMAKE_C_FLAGS " ${OpenMP_C_FLAGS}")
+-  string(APPEND CMAKE_CXX_FLAGS " ${OpenMP_CXX_FLAGS}")
+-endif()
+-
++# ==============================================================================
++# 3. Source File Definitions
++# ==============================================================================
+ set(SPM_SRCS
+   ${PROTOBUF_LITE_SRCS}
+   ${SPM_PROTO_HDRS}
+@@ -177,51 +191,9 @@ if (SPM_NLCODEC_BPE)
+   list(APPEND SPM_TEST_SRCS ${NLCODEC_DIR}/bpe_model_trainer_nlcodec_test.cc)
+ endif()
+ 
+-find_package(Threads REQUIRED)
+-
+-list(APPEND SPM_LIBS ${PROTOBUF_LITE_LIBRARY} Threads::Threads)
+-
+-if (SPM_ENABLE_NFKC_COMPILE)
+-  find_package(ICU 4.4 COMPONENTS i18n data uc REQUIRED)
+-  include_directories(${ICU_INCLUDE_DIRS})
+-  add_compile_definitions(ENABLE_NFKC_COMPILE)
+-  list(APPEND SPM_LIBS ICU::i18n ICU::data ICU::uc)
+-endif()
+-
+-if (SPM_DISABLE_EMBEDDED_DATA)
+-  add_compile_definitions(DISABLE_EMBEDDED_DATA)
+-endif()
+-
+-if (SPM_ENABLE_TCMALLOC)
+-  if (SPM_TCMALLOC_STATIC)
+-    find_library(TCMALLOC_LIB NAMES libtcmalloc_minimal.a)
+-  else()
+-    find_library(TCMALLOC_LIB NAMES tcmalloc_minimal)
+-  endif()
+-  if (TCMALLOC_LIB)
+-    message(STATUS "Found TCMalloc: ${TCMALLOC_LIB}")
+-    list(APPEND SPM_LIBS ${TCMALLOC_LIB})
+-    add_definitions(-fno-builtin-malloc -fno-builtin-calloc -fno-builtin-realloc -fno-builtin-free)
+-  else()
+-    message(STATUS "Not Found TCMalloc: ${TCMALLOC_LIB}")
+-  endif()
+-endif()
+-
+-if ((${CMAKE_SYSTEM_PROCESSOR} MATCHES "arm") OR
+-    (${CMAKE_SYSTEM_PROCESSOR} MATCHES "mips") OR
+-    (${CMAKE_SYSTEM_PROCESSOR} MATCHES "m68k") OR
+-    (${CMAKE_SYSTEM_PROCESSOR} MATCHES "ppc") OR
+-    (${CMAKE_SYSTEM_PROCESSOR} MATCHES "powerpc") OR
+-    (${CMAKE_SYSTEM_PROCESSOR} MATCHES "aarch") OR
+-    (${CMAKE_SYSTEM_PROCESSOR} MATCHES "sh4"))
+-  find_library(ATOMIC_LIB NAMES atomic libatomic.so libatomic.so.1)
+-  if (ATOMIC_LIB)
+-    message(STATUS "Found atomic: ${ATOMIC_LIB}")
+-    list(APPEND SPM_LIBS "atomic")
+-  endif()
+-endif()
+-
+-
++# ==============================================================================
++# 4. Library Targets (sentencepiece, sentencepiece_train)
++# ==============================================================================
+ if (SPM_ENABLE_SHARED)
+   add_library(sentencepiece SHARED ${SPM_SRCS})
+   add_library(sentencepiece_train SHARED ${SPM_TRAIN_SRCS})
+@@ -325,6 +297,9 @@ if (NOT WIN32)
+   endif()
+ endif()
+ 
++# ==============================================================================
++# 5. Executable Targets (CLI Tools)
++# ==============================================================================
+ add_executable(spm_encode spm_encode_main.cc)
+ add_executable(spm_decode spm_decode_main.cc)
+ add_executable(spm_normalize spm_normalize_main.cc)
+@@ -344,6 +319,9 @@ if (SPM_ENABLE_NFKC_COMPILE)
+   target_link_libraries(compile_charsmap sentencepiece sentencepiece_train ${SPM_LIBS})
+ endif()
+ 
++# ==============================================================================
++# 6. Installation & CMake Package Configuration Export
++# ==============================================================================
+ if (SPM_ENABLE_SHARED)
+   set(SPM_LIB_TARGETS sentencepiece sentencepiece_train)
+   set(SPM_EXTRA_INSTALL_LIBS sentencepiece-static sentencepiece_train-static)
+@@ -393,7 +371,6 @@ else()
+     RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
+ endif()
+ 
+-# CMake Package Export & Config
+ if (SPM_LIB_TARGETS)
+   include(CMakePackageConfigHelpers)
+   set(SPM_CONFIG_INSTALL_DIR "${CMAKE_INSTALL_LIBDIR}/cmake/sentencepiece")
+@@ -423,7 +400,9 @@ if (SPM_LIB_TARGETS)
+   )
+ endif()
+ 
+-# Generate modified headers for installation
++# ==============================================================================
++# 7. Header Generation & Installation
++# ==============================================================================
+ set(GENERATED_HEADERS_DIR "${CMAKE_CURRENT_BINARY_DIR}/installed_headers")
+ set(MODIFIER_SCRIPT "${CMAKE_CURRENT_SOURCE_DIR}/../cmake/modify_headers.cmake")
+ 
+@@ -456,10 +435,12 @@ if (NOT SPM_PROTOBUF_PROVIDER STREQUAL "internal")
+   install(FILES ${SPM_PROTO_HDRS} ${SPM_MODEL_PROTO_HDRS} DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
+ endif()
+ 
++# ==============================================================================
++# 8. Testing & Benchmarks
++# ==============================================================================
+ file(TO_NATIVE_PATH "${PROJECT_SOURCE_DIR}/data" data_dir)
+ 
+ if (SPM_BUILD_TEST)
+-  enable_testing()
+   add_executable(spm_test test_main.cc ${SPM_TEST_SRCS})
+ 
+   target_link_libraries(spm_test sentencepiece sentencepiece_train ${SPM_LIBS} gtest gmock)
+diff --git a/src/bpe_model.cc b/src/bpe_model.cc
+index 980628bc3f815cdb59040fe768d9f99988ee52ee..2e7e7f888e6d44837d21c24b4363857fedc399b4 100644
+--- a/src/bpe_model.cc
++++ b/src/bpe_model.cc
+@@ -149,8 +149,8 @@ std::vector<std::pair<absl::string_view, int>> Model::SampleEncode(
+ 
+   // Lookup all bigrams.
+   if (symbols.size() > 1) {
+-    int left = 0;
+-    int right = 1;
++    size_t left = 0;
++    size_t right = 1;
+     Symbol* symbol_left = &symbols[left];
+     Symbol* symbol_right = &symbols[right];
+     for (; right < symbols.size();
+diff --git a/src/bpe_model_trainer.cc b/src/bpe_model_trainer.cc
+index ba33a52ef79298e51dd7b7ced8a1f98bc875e5cd..52e4b5bcf68e64a9c90e100f140f628d1d9376d8 100644
+--- a/src/bpe_model_trainer.cc
++++ b/src/bpe_model_trainer.cc
+@@ -40,8 +40,10 @@ std::string Trainer::Symbol::ToString() const {
+ }
+ 
+ Trainer::Symbol* Trainer::GetCharSymbol(char32_t c) {
+-  const uint64_t freq = port::FindWithDefault(required_chars_, c, 1);
+-  CHECK_GT(freq, 0);
++  const auto req_it = required_chars_.find(c);
++  const uint64_t freq =
++      (req_it != required_chars_.end()) ? req_it->second : 1;
++  CHECK_GT(freq, uint64_t{0});
+   const auto it = symbols_cache_.find(c);
+   if (it != symbols_cache_.end()) {
+     return it->second;
+@@ -51,7 +53,7 @@ Trainer::Symbol* Trainer::GetCharSymbol(char32_t c) {
+   s->fp = c;
+   s->chars.push_back(c);
+   s->freq = freq;
+-  port::InsertOrDie(&symbols_cache_, s->fp, s.get());
++  symbols_cache_.emplace(s->fp, s.get());
+   Symbol* s_ptr = s.get();
+   allocated_.push_back(std::move(s));
+   return s_ptr;
+@@ -89,7 +91,7 @@ Trainer::Symbol* Trainer::GetPairSymbol(const Symbol* left,
+   s->left = left;
+   s->right = right;
+   s->chars = ut;
+-  port::InsertOrDie(&symbols_cache_, s->fp, s.get());
++  symbols_cache_.emplace(s->fp, s.get());
+   Symbol* s_ptr = s.get();
+   allocated_.push_back(std::move(s));
+   return s_ptr;
+diff --git a/src/builder.cc b/src/builder.cc
+index e47bd9ff4ef596a86dd885009379d35604f5d5ac..6131605c173b52fb23c8872f410baeb8860c1a1b 100644
+--- a/src/builder.cc
++++ b/src/builder.cc
+@@ -108,11 +108,11 @@ std::vector<Builder::Chars> ExpandUnnormalized(
+         norm2orig) {
+   CHECK(!nfkd.empty());
+   std::vector<Builder::Chars> results;
+-  for (const auto c : port::FindOrDie(norm2orig, nfkd[0])) {
++  for (const auto c : norm2orig.at(nfkd[0])) {
+     results.push_back({c});
+   }
+   for (size_t i = 1; i < nfkd.size(); ++i) {
+-    const auto& orig = port::FindOrDie(norm2orig, nfkd[i]);
++    const auto& orig = norm2orig.at(nfkd[i]);
+     std::vector<Builder::Chars> new_results;
+     for (const auto& r : results) {
+       for (const auto c : orig) {
+@@ -208,7 +208,7 @@ absl::Status Builder::CompileCharsMap(const CharsMap& chars_map,
+     const std::string utf8_in = string_util::UnicodeTextToUTF8(p.first);
+     RET_CHECK(!utf8_in.empty());
+     RET_CHECK(string_util::IsStructurallyValid(utf8_in));
+-    kv.emplace_back(utf8_in, port::FindOrDie(normalized2pos, p.second));
++    kv.emplace_back(utf8_in, normalized2pos.at(p.second));
+   }
+ 
+   std::sort(kv.begin(), kv.end());
+@@ -686,7 +686,7 @@ absl::Status Builder::LoadCharsMap(absl::string_view filename,
+   while (input->ReadLine(&line)) {
+     std::vector<std::string> fields =
+         absl::StrSplit(line, '\t', absl::AllowEmpty());
+-    CHECK_GE(fields.size(), 1);
++    CHECK(!fields.empty());
+     if (fields.size() == 1) {
+       fields.emplace_back("");  // Deletion rule.
+     }
+@@ -725,11 +725,11 @@ absl::Status Builder::SaveCharsMap(absl::string_view filename,
+     string_util::UnicodeText srcu;
+     string_util::UnicodeText trgu;
+     for (char32_t v : c.first) {
+-      src.push_back(string_util::IntToHex(v));
++      src.push_back(absl::StrFormat("%X", v));
+       srcu.push_back(v);
+     }
+     for (char32_t v : c.second) {
+-      trg.push_back(string_util::IntToHex(v));
++      trg.push_back(absl::StrFormat("%X", v));
+       trgu.push_back(v);
+     }
+     std::string line = absl::StrJoin(src, " ") + "\t" +
+diff --git a/src/char_model.cc b/src/char_model.cc
+index e06fde3596c0cc596fa4c7c2da9a04252c2c5550..4831957943fec738031dd5731b1e33e46d7976f5 100644
+--- a/src/char_model.cc
++++ b/src/char_model.cc
+@@ -15,7 +15,6 @@
+ #include "char_model.h"
+ 
+ #include "third_party/absl/strings/string_view.h"
+-#include "util.h"
+ 
+ namespace sentencepiece {
+ namespace character {
+@@ -25,7 +24,7 @@ Model::Model(const ModelProto& model_proto) {
+   InitializePieces(/* use_reserved_id_map= */ true);
+ }
+ 
+-Model::~Model() {}
++Model::~Model() = default;
+ 
+ EncodeResult Model::Encode(absl::string_view normalized) const {
+   if (!status().ok() || normalized.empty()) {
+diff --git a/src/common.h b/src/common.h
+index c4e22fe3a5c35d2d07b31380a2dbcbbbceb5b432..416f53faa810ea6772a9319827d159977622967d 100644
+--- a/src/common.h
++++ b/src/common.h
+@@ -16,12 +16,12 @@
+ #define COMMON_H_
+ 
+ #include <cstdint>
+-#include <iostream>
+ 
+ #include "third_party/absl/log/check.h"
+ #include "third_party/absl/log/globals.h"
+ #include "third_party/absl/log/log.h"
+ #include "third_party/absl/status/status.h"
++#include "third_party/absl/status/status_builder.h"
+ #include "third_party/absl/status/status_macros.h"
+ #include "third_party/absl/strings/string_view.h"
+ 
+@@ -46,4 +46,30 @@
+ #define RETURN_IF_ERROR(...) ABSL_RETURN_IF_ERROR(__VA_ARGS__)
+ #endif
+ 
++#ifndef ASSIGN_OR_RETURN
++#define ASSIGN_OR_RETURN(...) ABSL_ASSIGN_OR_RETURN(__VA_ARGS__)
++#endif
++
++#ifndef RET_CHECK
++#define RET_CHECK(condition)                                  \
++  if (condition) {                                            \
++  } else /* NOLINT */                                         \
++    return absl::StatusBuilder(::absl::StatusCode::kInternal) \
++           << __FILE__ << "(" << __LINE__ << ") [" << #condition << "] "
++
++#define RET_CHECK_EQ(a, b) RET_CHECK((a) == (b))
++#define RET_CHECK_NE(a, b) RET_CHECK((a) != (b))
++#define RET_CHECK_GE(a, b) RET_CHECK((a) >= (b))
++#define RET_CHECK_LE(a, b) RET_CHECK((a) <= (b))
++#define RET_CHECK_GT(a, b) RET_CHECK((a) > (b))
++#define RET_CHECK_LT(a, b) RET_CHECK((a) < (b))
++
++#define RET_QCHECK_EQ(a, b) RET_CHECK_EQ(a, b)
++#define RET_QCHECK_NE(a, b) RET_CHECK_NE(a, b)
++#define RET_QCHECK_GE(a, b) RET_CHECK_GE(a, b)
++#define RET_QCHECK_LE(a, b) RET_CHECK_LE(a, b)
++#define RET_QCHECK_GT(a, b) RET_CHECK_GT(a, b)
++#define RET_QCHECK_LT(a, b) RET_CHECK_LT(a, b)
++#endif
++
+ #endif  // COMMON_H_
+diff --git a/src/filesystem.cc b/src/filesystem.cc
+index 08c2656268aa45c940839a6ed049e69979cf35ca..8e165213c61e70a2e98d88fa1b411616078176e8 100644
+--- a/src/filesystem.cc
++++ b/src/filesystem.cc
+@@ -19,6 +19,7 @@
+ #include <memory>
+ 
+ #include "third_party/absl/status/status.h"
++#include "third_party/absl/strings/str_cat.h"
+ #include "third_party/absl/strings/string_view.h"
+ #include "util.h"
+ 
+@@ -43,8 +44,8 @@ class PosixReadableFile : public ReadableFile {
+       is_ = &file_;
+     }
+     if (!*is_ || ((is_->peek() != 0) && is_->fail())) {
+-      status_ = absl::StatusBuilder(absl::StatusCode::kNotFound)
+-                << "\"" << filename.data() << "\": " << util::StrError(errno);
++      status_ =
++          absl::ErrnoToStatus(errno, absl::StrCat("\"", filename, "\""));
+     }
+   }
+ 
+@@ -84,8 +85,8 @@ class PosixWritableFile : public WritableFile {
+       os_ = &file_;
+     }
+     if (!*os_) {
+-      status_ = absl::StatusBuilder(absl::StatusCode::kPermissionDenied)
+-                << "\"" << filename.data() << "\": " << util::StrError(errno);
++      status_ =
++          absl::ErrnoToStatus(errno, absl::StrCat("\"", filename, "\""));
+     }
+   }
+ 
+diff --git a/src/freelist.h b/src/freelist.h
+index 345673f496aff661de3e5ef71703ea32ff4295a6..b8eb687084f4dd06111468649229bacd89c6363a 100644
+--- a/src/freelist.h
++++ b/src/freelist.h
+@@ -15,7 +15,7 @@
+ #ifndef FREELIST_H_
+ #define FREELIST_H_
+ 
+-#include <string.h>
++#include <cstring>
+ 
+ #include <memory>
+ #include <vector>
+@@ -26,9 +26,9 @@ namespace model {
+ // Simple FreeList that allocates a chunk of T at once.
+ template <class T>
+ class FreeList {
+-  static_assert(std::is_trivially_copyable<T>::value,
++  static_assert(std::is_trivially_copyable_v<T>,
+                 "T must be trivially copyable.");
+-  static_assert(std::is_standard_layout<T>::value,
++  static_assert(std::is_standard_layout_v<T>,
+                 "T must be a standard layout type.");
+ 
+  public:
+@@ -44,7 +44,7 @@ class FreeList {
+   // `Free` doesn't free the object but reuse the allocated memory chunks.
+   void Free() {
+     for (auto& chunk : freelist_) {
+-      memset(static_cast<void*>(chunk.get()), 0, sizeof(T) * chunk_size_);
++      std::memset(static_cast<void*>(chunk.get()), 0, sizeof(T) * chunk_size_);
+     }
+     chunk_index_ = 0;
+     element_index_ = 0;
+@@ -62,7 +62,7 @@ class FreeList {
+ 
+     if (chunk_index_ == freelist_.size()) {
+       auto chunk = std::make_unique<T[]>(chunk_size_);
+-      memset(static_cast<void*>(chunk.get()), 0, sizeof(T) * chunk_size_);
++      std::memset(static_cast<void*>(chunk.get()), 0, sizeof(T) * chunk_size_);
+       freelist_.push_back(std::move(chunk));
+     }
+ 
+diff --git a/src/init.cc b/src/init.cc
+index 0501dc81c17904d896199d6dcaed2d61121b6044..d580e17db905c69e9aa3b525ccf5027b80bcdc90 100644
+--- a/src/init.cc
++++ b/src/init.cc
+@@ -22,7 +22,6 @@
+ #include "third_party/absl/flags/usage_config.h"
+ #include "third_party/absl/log/initialize.h"
+ #include "third_party/absl/strings/str_cat.h"
+-#include "util.h"
+ 
+ #include "google/protobuf/message_lite.h"
+ 
+diff --git a/src/init.h b/src/init.h
+index 7357121e196a20e54e933161bd72a6ebbd627584..00d872bdf48042be6af85611dc34d802d15ebbb7 100644
+--- a/src/init.h
++++ b/src/init.h
+@@ -26,7 +26,7 @@ void ShutdownLibrary();
+ 
+ class ScopedResourceDestructor {
+  public:
+-  ScopedResourceDestructor() {}
++  ScopedResourceDestructor() = default;
+   ~ScopedResourceDestructor() { ShutdownLibrary(); }
+ };
+ 
+diff --git a/src/model_interface.cc b/src/model_interface.cc
+index 63eccee1f8712cdb71747d5c7eeb55ae603d1f3e..68eca1a2a61f656054debb770b7f482f8f7f81c4 100644
+--- a/src/model_interface.cc
++++ b/src/model_interface.cc
+@@ -17,6 +17,7 @@
+ #include <algorithm>
+ 
+ #include "sentencepiece_model.pb.h"
++#include "third_party/absl/base/no_destructor.h"
+ #include "third_party/absl/strings/str_cat.h"
+ #include "third_party/absl/strings/str_format.h"
+ #include "third_party/absl/strings/string_view.h"
+@@ -26,7 +27,7 @@ namespace sentencepiece {
+ 
+ ModelInterface::ModelInterface(const ModelProto& model_proto)
+     : model_proto_(&model_proto), status_(absl::OkStatus()) {}
+-ModelInterface::~ModelInterface() {}
++ModelInterface::~ModelInterface() = default;
+ 
+ #define RETURN_PIECE(name, default_value)                                \
+   if (model_proto_->trainer_spec().name().empty()) return default_value; \
+@@ -109,13 +110,13 @@ void ModelInterface::InitializePieces(bool use_reserved_id_map) {
+           (sp.type() == ModelProto::SentencePiece::NORMAL ||
+            sp.type() == ModelProto::SentencePiece::USER_DEFINED ||
+            sp.type() == ModelProto::SentencePiece::UNUSED);
+-      if (!port::InsertIfNotPresent(
+-              is_normal_piece ? &pieces_ : &reserved_id_map_, sp.piece(), i)) {
++      auto* target_map = is_normal_piece ? &pieces_ : &reserved_id_map_;
++      if (!target_map->emplace(sp.piece(), i).second) {
+         status_ = absl::InternalError(
+             absl::StrCat(sp.piece(), " is already defined."));
+         return;
+       }
+-    } else if (!port::InsertIfNotPresent(&pieces_, sp.piece(), i)) {
++    } else if (!pieces_.emplace(sp.piece(), i).second) {
+       status_ =
+           absl::InternalError(absl::StrCat(sp.piece(), " is already defined."));
+       return;
+@@ -234,25 +235,25 @@ std::vector<absl::string_view> SplitIntoWords(absl::string_view text,
+ }
+ 
+ const std::string& ByteToPiece(unsigned char c) {
+-  static const std::vector<std::string>* const kBytePieces = [] {
+-    auto* v = new std::vector<std::string>(256);
++  static const absl::NoDestructor<std::vector<std::string>> kBytePieces([] {
++    std::vector<std::string> v(256);
+     for (int i = 0; i < 256; ++i) {
+-      (*v)[i] = absl::StrFormat("<0x%02X>", i);
++      v[i] = absl::StrFormat("<0x%02X>", i);
+     }
+     return v;
+-  }();
++  }());
+   return (*kBytePieces)[c];
+ }
+ 
+ int PieceToByte(absl::string_view piece) {
+   using PieceToByteMap = absl::flat_hash_map<absl::string_view, unsigned char>;
+-  static const auto* const kMap = []() -> PieceToByteMap* {
+-    auto* m = new PieceToByteMap();
++  static const absl::NoDestructor<PieceToByteMap> kMap([] {
++    PieceToByteMap m;
+     for (int i = 0; i < 256; ++i) {
+-      (*m)[ByteToPiece(i)] = i;
++      m[ByteToPiece(i)] = i;
+     }
+     return m;
+-  }();
++  }());
+ 
+   if (const auto it = kMap->find(piece); it != kMap->end()) {
+     return it->second;
+diff --git a/src/normalizer.cc b/src/normalizer.cc
+index 05a4931104a05d6b59ea84302cb8190ecea3b425..0e3aa01f5c65079b4f3e970d5d4af412c95cec4a 100644
+--- a/src/normalizer.cc
++++ b/src/normalizer.cc
+@@ -29,8 +29,6 @@
+ namespace sentencepiece {
+ namespace normalizer {
+ 
+-constexpr int Normalizer::kMaxTrieResultsSize;
+-
+ Normalizer::Normalizer(const NormalizerSpec& spec,
+                        const TrainerSpec& trainer_spec)
+     : spec_(&spec),
+@@ -44,7 +42,7 @@ Normalizer::Normalizer(const NormalizerSpec& spec)
+   Init();
+ }
+ 
+-Normalizer::~Normalizer() {}
++Normalizer::~Normalizer() = default;
+ 
+ void Normalizer::Init() {
+   absl::string_view index = spec_->precompiled_charsmap();
+@@ -270,9 +268,9 @@ std::string Normalizer::EncodePrecompiledCharsMap(
+   blob.append(string_util::EncodePOD<uint32_t>(trie_blob.size()));
+   blob.append(trie_blob.data(), trie_blob.size());
+ 
+-  if constexpr (util::is_bigendian()) {
++  if constexpr (absl::endian::native == absl::endian::big) {
+     uint32_t* data = reinterpret_cast<uint32_t*>(blob.data());
+-    for (int i = 0; i < blob.size() / 4; ++i) data[i] = util::Swap32(data[i]);
++    for (int i = 0; i < blob.size() / 4; ++i) data[i] = absl::gbswap_32(data[i]);
+   }
+ 
+   blob.append(normalized.data(), normalized.size());
+@@ -292,8 +290,8 @@ absl::Status Normalizer::DecodePrecompiledCharsMap(
+     return absl::InternalError("Blob for normalization rule is broken.");
+   }
+ 
+-  if constexpr (util::is_bigendian()) {
+-    trie_blob_size = util::Swap32(trie_blob_size);
++  if constexpr (absl::endian::native == absl::endian::big) {
++    trie_blob_size = absl::gbswap_32(trie_blob_size);
+   }
+ 
+   if (trie_blob_size >= blob.size() - sizeof(trie_blob_size)) {
+@@ -307,13 +305,13 @@ absl::Status Normalizer::DecodePrecompiledCharsMap(
+ 
+   blob.remove_prefix(sizeof(trie_blob_size));
+ 
+-  if constexpr (util::is_bigendian()) {
++  if constexpr (absl::endian::native == absl::endian::big) {
+     RET_CHECK(buffer);
+     buffer->assign(blob.data(), trie_blob_size);
+     uint32_t* data =
+         reinterpret_cast<uint32_t*>(const_cast<char*>(buffer->data()));
+     for (int i = 0; i < buffer->size() / 4; ++i)
+-      data[i] = util::Swap32(data[i]);
++      data[i] = absl::gbswap_32(data[i]);
+     *trie_blob = absl::string_view(buffer->data(), trie_blob_size);
+   } else {
+     *trie_blob = absl::string_view(blob.data(), trie_blob_size);
+diff --git a/src/sentencepiece_processor.h b/src/sentencepiece_processor.h
+index bce9dad99af78b3ab6888edb0585d7cc7d1f4ac9..11b8718edec7c66d4f8796e81f991b4a2aa64ce2 100644
+--- a/src/sentencepiece_processor.h
++++ b/src/sentencepiece_processor.h
+@@ -24,13 +24,9 @@
+ #include <utility>
+ #include <vector>
+ 
++#include "third_party/absl/status/status.h"
+ #include "third_party/absl/strings/string_view.h"
+ #include "third_party/absl/types/span.h"
+-namespace absl {
+-using std::string_view;
+-}  // namespace absl
+-
+-#include "third_party/absl/status/status.h"
+ 
+ namespace sentencepiece {
+ 
+diff --git a/src/sentencepiece_processor_test.cc b/src/sentencepiece_processor_test.cc
+index 3274b38622933e0c9c065fed13c7d315a7b498d9..f1ac7438275a10f760772bcf5108385798813595 100644
+--- a/src/sentencepiece_processor_test.cc
++++ b/src/sentencepiece_processor_test.cc
+@@ -542,7 +542,8 @@ TEST(SentencepieceProcessorTest, DecodeTest) {
+       static absl::flat_hash_map<absl::string_view, int> kMap = {
+           {"<unk>", 0}, {"<s>", 1}, {"</s>", 2},    {WS "ABC", 3},
+           {WS "DE", 4}, {"F", 5},   {"G" WS "H", 6}};
+-      return port::FindWithDefault(kMap, piece, 0);
++      const auto it = kMap.find(piece);
++      return it != kMap.end() ? it->second : 0;
+     }
+ 
+     const std::string& IdToPiece(int id) const override {
+@@ -705,7 +706,8 @@ TEST(SentencepieceProcessorTest, DummyPrefixDecodeTest) {
+       static absl::flat_hash_map<absl::string_view, int> kMap = {
+           {"<unk>", 0}, {"<s>", 1}, {"</s>", 2},     {WS "ABC", 3},
+           {WS "DE", 4}, {"F", 5},   {"G" WS "H", 6}, {WS, 7}};
+-      return port::FindWithDefault(kMap, piece, 0);
++      const auto it = kMap.find(piece);
++      return it != kMap.end() ? it->second : 0;
+     }
+ 
+     const std::string& IdToPiece(int id) const override {
+@@ -790,7 +792,8 @@ TEST(SentencepieceProcessorTest, ByteFallbackDecodeTest) {
+         }
+         return m;
+       }();
+-      return port::FindWithDefault(kMap, std::string(piece), 0);
++      const auto it = kMap.find(piece);
++      return it != kMap.end() ? it->second : 0;
+     }
+ 
+     const std::string& IdToPiece(int id) const override {
+diff --git a/src/spm_decode_main.cc b/src/spm_decode_main.cc
+index 979f19dff65e2849101f8f8bd01cfdda037fa7e8..93227486d3246cc91174c430f72901c876b7015c 100644
+--- a/src/spm_decode_main.cc
++++ b/src/spm_decode_main.cc
+@@ -24,7 +24,6 @@
+ #include "third_party/absl/flags/flag.h"
+ #include "third_party/absl/strings/numbers.h"
+ #include "third_party/absl/strings/str_split.h"
+-#include "util.h"
+ 
+ ABSL_FLAG(std::string, model, "", "model file name");
+ ABSL_FLAG(std::string, input, "", "input filename");
+diff --git a/src/spm_encode_main.cc b/src/spm_encode_main.cc
+index b17f3bb74e8aa9fd5f8ba00e861a5ac9075806b8..fb04d9a07fa7c18ddd961f5d1d4c7341a4d7aec1 100644
+--- a/src/spm_encode_main.cc
++++ b/src/spm_encode_main.cc
+@@ -157,8 +157,7 @@ int main(int argc, char* argv[]) {
+ 
+   if (absl::GetFlag(FLAGS_generate_vocabulary)) {
+     for (const auto& it : sentencepiece::Sorted(vocab)) {
+-      output->WriteLine(it.first + "\t" +
+-                        sentencepiece::string_util::SimpleItoa(it.second));
++      output->WriteLine(absl::StrCat(it.first, "\t", it.second));
+     }
+   }
+ 
+diff --git a/src/spm_normalize_main.cc b/src/spm_normalize_main.cc
+index c004189b88e1ef4fcfc9bb54f3add33fbba88f08..83d4710c848c1482385fba2c92958e224d917dc6 100644
+--- a/src/spm_normalize_main.cc
++++ b/src/spm_normalize_main.cc
+@@ -61,7 +61,6 @@ int main(int argc, char *argv[]) {
+   NormalizerSpec spec;
+ 
+   if (!absl::GetFlag(FLAGS_model).empty()) {
+-    ModelProto model_proto;
+     SentencePieceProcessor sp;
+     QCHECK_OK(sp.Load(absl::GetFlag(FLAGS_model)));
+     spec = sp.model_proto().normalizer_spec();
+diff --git a/src/trainer_interface.cc b/src/trainer_interface.cc
+index a92ece81331d93c2934eff8b216891044e8e2855..9b0a8a103424dc60a0e643aea220c56f24d8b8d8 100644
+--- a/src/trainer_interface.cc
++++ b/src/trainer_interface.cc
+@@ -67,13 +67,13 @@ ABSL_FLAG(float, min_freq_alpha, 0.0f,
+ 
+ namespace sentencepiece {
+ 
+-const char32_t TrainerInterface::kWSChar = L'\u2581';
++const char32_t TrainerInterface::kWSChar = U'\u2581';
+ const char TrainerInterface::kWSStr[] = "\xe2\x96\x81";
+ 
+-const char32_t TrainerInterface::kUNKChar = L'\u2585';
++const char32_t TrainerInterface::kUNKChar = U'\u2585';
+ const char TrainerInterface::kUNKStr[] = "\xe2\x96\x85";
+ 
+-const char32_t TrainerInterface::kPretokenizationBoundaryChar = L'\u001f';
++const char32_t TrainerInterface::kPretokenizationBoundaryChar = U'\u001f';
+ const char TrainerInterface::kPretokenizationBoundaryStr[] = "\x1f";
+ 
+ namespace {
+@@ -572,14 +572,14 @@ absl::Status TrainerInterface::LoadSentences() {
+     LOG(INFO) << "Final character coverage="
+               << 1.0 * accumulated_chars_count / all_chars_count;
+ 
+-    RET_CHECK(!port::ContainsKey(required_chars_, kUNKChar));
++    RET_CHECK(!required_chars_.contains(kUNKChar));
+ 
+     // Replaces rare characters (characters not included in required_chars_)
+     // with kUNKChar.
+     for (auto& w : sentences_) {
+       string_util::UnicodeText uw2;
+       for (const char32_t c : string_util::UTF8ToUnicodeText(w.first)) {
+-        if (port::ContainsKey(required_chars_, c)) {
++        if (required_chars_.contains(c)) {
+           uw2.push_back(c);
+         } else {
+           uw2.push_back(kUNKChar);
+diff --git a/src/unicode_script.cc b/src/unicode_script.cc
+index c013b4ae76cb5363a6399e7777abace3ff8ef18c..90473a6316999648209ab8b475645a2996d2c608 100644
+--- a/src/unicode_script.cc
++++ b/src/unicode_script.cc
+@@ -16,7 +16,6 @@
+ 
+ #include "third_party/absl/container/flat_hash_map.h"
+ #include "unicode_script_map.h"
+-#include "util.h"
+ 
+ namespace sentencepiece {
+ namespace unicode_script {
+@@ -26,7 +25,8 @@ class GetScriptInternal {
+   GetScriptInternal() { InitTable(&smap_); }
+ 
+   ScriptType GetScript(char32_t c) const {
+-    return port::FindWithDefault(smap_, c, ScriptType::U_Common);
++    const auto it = smap_.find(c);
++    return it != smap_.end() ? it->second : ScriptType::U_Common;
+   }
+ 
+  private:
+diff --git a/src/unigram_model.cc b/src/unigram_model.cc
+index 7a6503f27fc4705fda102448c86480a64e90cfa2..fc76dbe9778709f2dd168500b6d92b80eaf48bdb 100644
+--- a/src/unigram_model.cc
++++ b/src/unigram_model.cc
+@@ -57,7 +57,7 @@ inline float LogSumExp(float x, float y, bool init_mode) {
+   if (vmax > vmin + kMinusLogEpsilon) {
+     return vmax;
+   } else {
+-    return vmax + log(std::exp(static_cast<double>(vmin - vmax)) + 1.0);
++    return vmax + std::log1p(std::exp(static_cast<double>(vmin - vmax)));
+   }
+ }
+ 
+@@ -674,7 +674,7 @@ Model::Model(const ModelProto &model_proto) {
+   BuildTrie(&pieces);
+ }
+ 
+-Model::~Model() {}
++Model::~Model() = default;
+ 
+ EncodeResult Model::Encode(absl::string_view normalized) const {
+   return EncodeOptimized(normalized);
+diff --git a/src/unigram_model_trainer.cc b/src/unigram_model_trainer.cc
+index dc67d63043576699f2abc9592b57f175a39e4303..69ac889c904d17c05d9e6b29e053aea6b1cf797b 100644
+--- a/src/unigram_model_trainer.cc
++++ b/src/unigram_model_trainer.cc
+@@ -501,7 +501,7 @@ TrainerModel::SentencePieces Trainer::MakeSeedSentencePiecesFromCorpus(
+                "pieces...";
+ 
+   for (auto& [w, score] : queue.Get()) {
+-    CHECK(!port::ContainsKey(all_chars, w));
++    CHECK(!all_chars.contains(w));
+     seed_sentencepieces.emplace_back(std::move(w), score);
+   }
+ 
+@@ -788,8 +788,8 @@ TrainerModel::SentencePieces Trainer::FinalizeSentencePieces(
+     constexpr float kMinScorePenaltyDelta = 0.0001;
+     for (const auto& w : Sorted(required_chars_)) {
+       const std::string s = string_util::UnicodeCharToUTF8(w.first);
+-      if (port::ContainsKey(sp, s)) {
+-        final_sentencepieces[s] = sp[s];
++      if (const auto it = sp.find(s); it != sp.end()) {
++        final_sentencepieces[s] = it->second;
+       } else {
+         // Add penalty to avoid required pieces from having the same score.
+         // Since the required_chars_ is sorted, frequent pieces have
+@@ -805,7 +805,7 @@ TrainerModel::SentencePieces Trainer::FinalizeSentencePieces(
+ 
+   // Then keeps sentencepieces with higher scores.
+   for (const auto& w : Sorted(sentencepieces)) {
+-    if (port::ContainsKey(final_sentencepieces, w.first)) {
++    if (final_sentencepieces.contains(w.first)) {
+       continue;
+     }
+     if (static_cast<size_t>(vocab_size_size) == final_sentencepieces.size()) {
+diff --git a/src/util.cc b/src/util.cc
+index d4edf1cd078fbbe99f869bc83375e3b110a57cd4..9258403c4035db226e607b47ffbc54a2f1279d29 100644
+--- a/src/util.cc
++++ b/src/util.cc
+@@ -17,6 +17,7 @@
+ #include <atomic>
+ #include <cstddef>
+ #include <memory>
++#include <queue>
+ 
+ #include "third_party/absl/random/random.h"
+ #include "third_party/absl/status/status.h"
+@@ -151,7 +152,9 @@ size_t EncodeUTF8(char32_t c, char* output) {
+ }
+ 
+ std::string UnicodeCharToUTF8(const char32_t c) {
+-  return UnicodeTextToUTF8({c});
++  char buf[8];
++  const size_t mblen = EncodeUTF8(c, buf);
++  return std::string(buf, mblen);
+ }
+ 
+ UnicodeText UTF8ToUnicodeText(absl::string_view utf8) {
+@@ -213,22 +216,6 @@ absl::BitGen* GetRandomGenerator() {
+ 
+ namespace util {
+ 
+-std::string StrError(int errnum) {
+-  constexpr int kStrErrorSize = 1024;
+-  char buffer[kStrErrorSize];
+-  char* str = nullptr;
+-#if defined(__GLIBC__) && defined(_GNU_SOURCE)
+-  str = strerror_r(errnum, buffer, kStrErrorSize - 1);
+-#elif defined(_WIN32)
+-  strerror_s(buffer, kStrErrorSize - 1, errnum);
+-  str = buffer;
+-#else
+-  strerror_r(errnum, buffer, kStrErrorSize - 1);
+-  str = buffer;
+-#endif
+-  return absl::StrCat(str, " Error #", errnum);
+-}
+-
+ std::vector<std::string> StrSplitAsCSV(absl::string_view text) {
+   std::string buf = std::string(text);
+   char* str = const_cast<char*>(buf.data());
+@@ -399,7 +386,7 @@ double LogSum(const std::vector<double>& xs) {
+     }
+     return xb + std::log1p(std::exp(xa - xb));
+   };
+-  for (int i = 1; i < xs.size(); ++i) {
++  for (size_t i = 1; i < xs.size(); ++i) {
+     sum = log_add(sum, xs[i]);
+   }
+   return sum;
+diff --git a/src/util.h b/src/util.h
+index ae11f3f0660dc43e22a06789a1a8b3f158fec3fb..3cb91efe911be2aed8449294d3b02fd6f43ec3c2 100644
+--- a/src/util.h
++++ b/src/util.h
+@@ -15,15 +15,13 @@
+ #ifndef UTIL_H_
+ #define UTIL_H_
+ 
+-#include <stdio.h>
+-#include <string.h>
++#include <cstdio>
++#include <cstring>
+ 
+ #include <algorithm>
+ #include <functional>
+ #include <memory>
+-#include <queue>
+ #include <random>
+-#include <sstream>
+ #include <string>
+ #include <thread>
+ #include <utility>
+@@ -38,26 +36,18 @@
+ #include "third_party/absl/numeric/bits.h"
+ #include "third_party/absl/random/random.h"
+ #include "third_party/absl/status/status.h"
+-#include "third_party/absl/status/status_builder.h"
+ #include "third_party/absl/strings/ascii.h"
+ #include "third_party/absl/strings/numbers.h"
+ #include "third_party/absl/strings/str_cat.h"
+ #include "third_party/absl/strings/str_format.h"
+ #include "third_party/absl/strings/str_join.h"
+ #include "third_party/absl/strings/string_view.h"
+-#include "third_party/absl/strings/strip.h"
+ #include "third_party/absl/synchronization/mutex.h"
+ 
+ static constexpr uint32_t kUnicodeError = 0xFFFD;
+ 
+ namespace sentencepiece {
+ 
+-template <typename T>
+-std::ostream& operator<<(std::ostream& out, const std::vector<T>& v) {
+-  out << absl::StrJoin(v, " ");
+-  return out;
+-}
+-
+ uint32_t GetRandomGeneratorSeed();
+ int GetNBestTimeout();
+ 
+@@ -88,26 +78,15 @@ inline std::string EncodePOD(const T& value) {
+   return {reinterpret_cast<const char*>(&value), sizeof(T)};
+ }
+ 
+-template <typename T>
+-inline std::string IntToHex(T value) {
+-  return absl::StrFormat("%X", value);
+-}
+-
+ template <typename T>
+ inline T HexToInt(absl::string_view value) {
+-  absl::ConsumePrefix(&value, "0x");
+   T n = 0;
+-  if (!absl::numbers_internal::safe_strtoi_base(value, &n, 16)) {
++  if (!absl::SimpleHexAtoi(value, &n)) {
+     return 0;
+   }
+   return n;
+ }
+ 
+-template <typename T>
+-inline std::string SimpleItoa(T val) {
+-  return absl::StrCat(val);
+-}
+-
+ // Return length of a single UTF-8 source character
+ inline size_t OneCharLen(const char* src) {
+   return "\1\1\1\1\1\1\1\1\1\1\1\1\2\2\3\4"[(*src & 0xFF) >> 4];
+@@ -166,60 +145,6 @@ UnicodeTextAndOffsets UTF8ToUnicodeTextAndOffsets(absl::string_view utf8);
+ 
+ }  // namespace string_util
+ 
+-// other map/ptr utilties
+-namespace port {
+-
+-template <class Collection, class Key>
+-bool ContainsKey(const Collection& collection, const Key& key) {
+-  return collection.find(key) != collection.end();
+-}
+-
+-template <class Collection>
+-const typename Collection::value_type::second_type& FindOrDie(
+-    const Collection& collection,
+-    const typename Collection::value_type::first_type& key) {
+-  const auto it = collection.find(key);
+-  //  if (it == collection.end()) {
+-  //    LOG(FATAL) << "Map key not found: " << key;
+-  //  }
+-  return it->second;
+-}
+-
+-template <class Collection>
+-const typename Collection::value_type::second_type& FindWithDefault(
+-    const Collection& collection,
+-    const typename Collection::value_type::first_type& key,
+-    const typename Collection::value_type::second_type& value) {
+-  if (const auto it = collection.find(key); it != collection.end()) {
+-    return it->second;
+-  }
+-  return value;
+-}
+-
+-template <class Collection>
+-bool InsertIfNotPresent(Collection* const collection,
+-                        const typename Collection::value_type& vt) {
+-  return collection->insert(vt).second;
+-}
+-
+-template <class Collection>
+-bool InsertIfNotPresent(
+-    Collection* const collection,
+-    const typename Collection::value_type::first_type& key,
+-    const typename Collection::value_type::second_type& value) {
+-  return InsertIfNotPresent(collection,
+-                            typename Collection::value_type(key, value));
+-}
+-
+-template <class Collection>
+-void InsertOrDie(Collection* const collection,
+-                 const typename Collection::value_type::first_type& key,
+-                 const typename Collection::value_type::second_type& data) {
+-  CHECK(InsertIfNotPresent(collection, key, data)) << "duplicate key";
+-}
+-
+-}  // namespace port
+-
+ namespace random {
+ 
+ absl::BitGen* GetRandomGenerator();
+@@ -263,12 +188,6 @@ class ReservoirSampler {
+ 
+ namespace util {
+ 
+-constexpr bool is_bigendian() {
+-  return absl::endian::native == absl::endian::big;
+-}
+-
+-inline uint32_t Swap32(uint32_t x) { return absl::gbswap_32(x); }
+-
+ inline std::string JoinPath(absl::string_view path) {
+   return {path.data(), path.size()};
+ }
+@@ -282,34 +201,12 @@ inline std::string JoinPath(absl::string_view first, const T&... rest) {
+ #endif
+ }
+ 
+-std::string StrError(int errnum);
+-
+ std::vector<std::string> StrSplitAsCSV(absl::string_view text);
+ 
+ #ifdef OS_WIN
+-std::wstring Utf8ToWide(const absl::string_view input);
++std::wstring Utf8ToWide(absl::string_view input);
+ #endif
+ 
+-#define RET_CHECK(condition)                                  \
+-  if (condition) {                                            \
+-  } else /* NOLINT */                                         \
+-    return absl::StatusBuilder(::absl::StatusCode::kInternal) \
+-           << __FILE__ << "(" << __LINE__ << ") [" << #condition << "] "
+-
+-#define RET_CHECK_EQ(a, b) RET_CHECK((a) == (b))
+-#define RET_CHECK_NE(a, b) RET_CHECK((a) != (b))
+-#define RET_CHECK_GE(a, b) RET_CHECK((a) >= (b))
+-#define RET_CHECK_LE(a, b) RET_CHECK((a) <= (b))
+-#define RET_CHECK_GT(a, b) RET_CHECK((a) > (b))
+-#define RET_CHECK_LT(a, b) RET_CHECK((a) < (b))
+-
+-#define RET_QCHECK_EQ(a, b) RET_CHECK_EQ(a, b)
+-#define RET_QCHECK_NE(a, b) RET_CHECK_NE(a, b)
+-#define RET_QCHECK_GE(a, b) RET_CHECK_GE(a, b)
+-#define RET_QCHECK_LE(a, b) RET_CHECK_LE(a, b)
+-#define RET_QCHECK_GT(a, b) RET_CHECK_GT(a, b)
+-#define RET_QCHECK_LT(a, b) RET_CHECK_LT(a, b)
+-
+ }  // namespace util
+ 
+ namespace log_domain {
+diff --git a/src/util_test.cc b/src/util_test.cc
+index 48695f566a50485b97b20651517caf59554c6e7a..1f03e36b013fcc864713cc5ef00699dd273ca630 100644
+--- a/src/util_test.cc
++++ b/src/util_test.cc
+@@ -31,11 +31,11 @@ constexpr int kMaxUnicode = 0x10FFFF;
+ 
+ TEST(UtilTest, Hex) {
+   for (char32_t a = 0; a < 100000; ++a) {
+-    const std::string s = string_util::IntToHex<char32_t>(a);
++    const std::string s = absl::StrFormat("%X", a);
+     CHECK_EQ(a, string_util::HexToInt<char32_t>(s));
+   }
+   const int n = 151414;
+-  CHECK_EQ("24F76", string_util::IntToHex(n));
++  CHECK_EQ("24F76", absl::StrFormat("%X", n));
+   CHECK_EQ(n, string_util::HexToInt<int>("24F76"));
+   CHECK_EQ(n, string_util::HexToInt<int>("0x24F76"));
+ }
+@@ -90,14 +90,6 @@ TEST(UtilTest, EncodePODTet) {
+   }
+ }
+ 
+-TEST(UtilTest, ItoaTest) {
+-  EXPECT_EQ("0", string_util::SimpleItoa(0));
+-  EXPECT_EQ("10", string_util::SimpleItoa(10));
+-  EXPECT_EQ("-10", string_util::SimpleItoa(-10));
+-  EXPECT_EQ("718", string_util::SimpleItoa(718));
+-  EXPECT_EQ("-522", string_util::SimpleItoa(-522));
+-}
+-
+ TEST(UtilTest, OneCharLenTest) {
+   EXPECT_EQ(1, string_util::OneCharLen("abc"));
+   EXPECT_EQ(3, string_util::OneCharLen("テスト"));
+@@ -271,25 +263,6 @@ TEST(UtilTest, UnicodeTextToUTF8Test) {
+   EXPECT_EQ("これはtest", string_util::UnicodeTextToUTF8(ut));
+ }
+ 
+-TEST(UtilTest, MapUtilTest) {
+-  const std::map<std::string, std::string> kMap = {
+-      {"a", "A"}, {"b", "B"}, {"c", "C"}};
+-
+-  EXPECT_TRUE(port::ContainsKey(kMap, "a"));
+-  EXPECT_TRUE(port::ContainsKey(kMap, "b"));
+-  EXPECT_FALSE(port::ContainsKey(kMap, ""));
+-  EXPECT_FALSE(port::ContainsKey(kMap, "x"));
+-
+-  EXPECT_EQ("A", port::FindOrDie(kMap, "a"));
+-  EXPECT_EQ("B", port::FindOrDie(kMap, "b"));
+-
+-  EXPECT_EQ("A", port::FindWithDefault(kMap, "a", "x"));
+-  EXPECT_EQ("B", port::FindWithDefault(kMap, "b", "x"));
+-  EXPECT_EQ("x", port::FindWithDefault(kMap, "d", "x"));
+-
+-  EXPECT_EQ("A", port::FindOrDie(kMap, "a"));
+-}
+-
+ TEST(UtilTest, InputOutputBufferTest) {
+   const std::vector<std::string> kData = {
+       "This"
+diff --git a/src/word_model.cc b/src/word_model.cc
+index aa69f4050868de678e80ceec1789860c7e9c57e6..421845e9a97a81a41ff33deeaa5a23ef95552bd8 100644
+--- a/src/word_model.cc
++++ b/src/word_model.cc
+@@ -15,7 +15,6 @@
+ #include "word_model.h"
+ 
+ #include "third_party/absl/strings/string_view.h"
+-#include "util.h"
+ 
+ namespace sentencepiece {
+ namespace word {
+@@ -25,7 +24,7 @@ Model::Model(const ModelProto& model_proto) {
+   InitializePieces(/* use_reserved_id_map= */ true);
+ }
+ 
+-Model::~Model() {}
++Model::~Model() = default;
+ 
+ EncodeResult Model::Encode(absl::string_view normalized) const {
+   if (!status().ok() || normalized.empty()) {
