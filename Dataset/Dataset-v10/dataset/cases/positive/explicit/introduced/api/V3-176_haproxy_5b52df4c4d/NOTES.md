@@ -1,4 +1,4 @@
-# V3-61 — api / explicit / haproxy
+# V3-176 — api / explicit / haproxy
 
 > 编号变更（2026-11-23）：本样本最初编为 `REAL-19`；同日先与 bzip2 的 `REAL-18` 互换，
 > 随后随 `REAL-07`~`REAL-18` 整体后移 7 位，最终定为 `REAL-25`。样本内容与实测数据未变。

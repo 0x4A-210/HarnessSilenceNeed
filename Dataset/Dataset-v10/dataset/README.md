@@ -59,7 +59,7 @@ verification/   实验记录和修复 diff
 
 阳性每格 4 条，阴性每格 8 条。主集 36 个格子均达到当前目录中的实际数量。
 
-当前 `cases/` 中编号范围为 V3-01–V3-192；由于 V3-61 在两个不同项目中各出现一次，目录对应 **191 个唯一编号**。统计按完整目录名计算，不按编号去重。
+当前 `cases/` 中编号范围为 V3-01–V3-192，每个编号对应唯一一个目录，共 **192 个唯一编号**。（此前 haproxy、nghttp2 两条都被编为 V3-61、而 V3-176 空缺；现已将 haproxy 一条改编为 V3-176。）
 
 | 类型 | 阳-显式-本次 | 阳-显式-非本次 | 阳-隐式-本次 | 阳-隐式-非本次 | 阴-显式 | 阴-隐式 | 合计 |
 |---|---:|---:|---:|---:|---:|---:|---:|
@@ -144,7 +144,6 @@ verification/   实验记录和修复 diff
 | V3-58 | V3-58_lz4_c842bb6873 | 阳 | 隐式 | 本次 | configuration | static_analysis | [c842bb6873](https://github.com/lz4/lz4/commit/c842bb68739803f3b1ad4a611aa8a54fbc8a2ec9) (2026-11-22) |
 | V3-59 | V3-59_cmark_8c9c5e4ee1 | 阴 | 显式 | — | state | experiment | [8c9c5e4ee1](https://github.com/commonmark/cmark/commit/8c9c5e4ee1e065bbef9081ddb7c0f024e462c3f5) (2026-11-06) |
 | V3-60 | V3-60_md4c_205b7f758a | 阴 | 显式 | — | state | experiment | [205b7f758a](https://github.com/mity/md4c/commit/205b7f758a096dd5492bb37a15af6d4229be626f) (2026-10-13) |
-| V3-61 | V3-61_haproxy_5b52df4c4d | 阳 | 显式 | 本次 | api | oss_fuzz_fix | [5b52df4c4d](https://github.com/haproxy/haproxy/commit/5b52df4c4d05ddcbcfdec9792520d2495614547c) (2024-08-07) |
 | V3-61 | V3-61_nghttp2_652e4c65d1 | 阳 | 隐式 | 本次 | configuration | static_analysis | [652e4c65d1](https://github.com/nghttp2/nghttp2/commit/652e4c65d11cd09a130ea1d9a02cf40909f33ae4) (2026-11-18) |
 | V3-62 | V3-62_memcached_9723c0ea8e | 阳 | 显式 | 本次 | mix（api, configuration） | historical_fix | [9723c0ea8e](https://github.com/memcached/memcached/commit/9723c0ea8ec1237b8364410ba982af8ea020a2b6) (2023-10-09) |
 | V3-63 | V3-63_libxml2_77e50422b7 | 阴 | 显式 | — | input_format | experiment | [77e50422b7](https://github.com/GNOME/libxml2/commit/77e50422b70a618dd884973f09516032cc5464b1) (2026-11-03) |
@@ -260,6 +259,7 @@ verification/   实验记录和修复 diff
 | V3-173 | V3-173_lz4_73ee988e95 | 阳 | 显式 | 非本次 | state | oss_fuzz_fix | [n/a — 无单一引](n/a（introduced_by_this_change=false，无单一引入 commit）) (n/a) |
 | V3-174 | V3-174_lzo_0083878c23 | 阳 | 显式 | 非本次 | input_format | historical_fix | [0083878c23](https://github.com/nemequ/lzo/commit/0083878c235a89ef96a009d1ff0b500f3a364e4b) (2017-03-01) |
 | V3-175 | V3-175_jbig2dec_7e45faa81d | 阳 | 显式 | 非本次 | state | historical_fix | [7e45faa81d](https://github.com/ArtifexSoftware/jbig2dec/commit/7e45faa81deadc4a3b4419a9e76a17782e8034f4) (2020-02-12) |
+| V3-176 | V3-176_haproxy_5b52df4c4d | 阳 | 显式 | 本次 | api | oss_fuzz_fix | [5b52df4c4d](https://github.com/haproxy/haproxy/commit/5b52df4c4d05ddcbcfdec9792520d2495614547c) (2024-08-07) |
 | V3-177 | V3-177_nginx_b6b2a45fb6 | 阳 | 显式 | 本次 | state | historical_fix | [b6b2a45fb6](https://github.com/nginx/nginx/commit/b6b2a45fb6824185889373cc0af070c4a90c1b4a) (2021-09-30) |
 | V3-178 | V3-178_zlib_51b2667cb4 | 阳 | 显式 | 非本次 | mix（lifecycle, input_format） | oss_fuzz_fix | [51b2667cb4](https://github.com/madler/zlib/commit/51b2667cb4e02a583a8be55abd995421dccbfec0) (2026-03-27) |
 | V3-179 | V3-179_wasm3_ea6ad90913 | 阴 | 显式 | — | input_format | experiment | [ea6ad90913](https://github.com/wasm3/wasm3/commit/ea6ad909139a22d224c5d77796421d6ffa91b05f) (2026-09-25) |

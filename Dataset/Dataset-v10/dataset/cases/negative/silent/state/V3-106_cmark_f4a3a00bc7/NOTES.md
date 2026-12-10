@@ -1,4 +1,4 @@
-# V3-124 — cmark @ f4a3a00bc7d2
+# V3-106 — cmark @ f4a3a00bc7d2
 
 - label: **negative** / silent / type `state` / introduced_by_this_change = None
 - change: https://github.com/commonmark/cmark/commit/f4a3a00bc7d28b9e45f13e0674e2fbd95161d9e1 (Refactor: Use O(1) dereferencing for emptiness checks instead of strlen)

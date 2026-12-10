@@ -1,4 +1,4 @@
-# V3-89 — libspng @ 72cc7f188807
+# V3-183 — libspng @ 72cc7f188807
 
 - label: **positive** / silent / type `mix` / introduced_by_this_change = True
 - M: `72cc7f18880773b7eb48f2654e1fbaec35aa5cad`  (add options for text compression)

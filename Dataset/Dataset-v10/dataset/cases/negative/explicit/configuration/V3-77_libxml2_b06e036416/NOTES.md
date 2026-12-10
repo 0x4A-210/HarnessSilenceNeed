@@ -1,4 +1,4 @@
-# V3-157 — libxml2 @ b06e03641612
+# V3-77 — libxml2 @ b06e03641612
 
 - label: **negative** / explicit / type `configuration` / introduced_by_this_change = None
 - change: https://github.com/GNOME/libxml2/commit/b06e036416129bfafb8c288e8d9a9727e1ba50c2 (xmlIO: Check for int overflow before calling writecallback)
