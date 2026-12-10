@@ -1,0 +1,301 @@
+diff --git a/libheif/plugins/decoder_openjpeg.cc b/libheif/plugins/decoder_openjpeg.cc
+index 783cc56ea549d9f307aff72f24e2b969d506343a..a6afe0f3c8e5cf3d5bc9ebb402ea43fda3c4a253 100644
+--- a/libheif/plugins/decoder_openjpeg.cc
++++ b/libheif/plugins/decoder_openjpeg.cc
+@@ -24,6 +24,8 @@
+ #include "decoder_openjpeg.h"
+ #include "common_utils.h"
+ #include <openjpeg.h>
++#include <algorithm>
++#include <cstdint>
+ #include <cstring>
+ 
+ #include <vector>
+@@ -463,6 +465,18 @@ heif_error openjpeg_decode_next_image2(void* decoder_raw, heif_image** out_img,
+     }
+   }
+ 
++  // A JPEG 2000 codestream can declare its components as signed. OpenJPEG then returns
++  // negative sample values, but the planes created below hold unsigned samples. The cast
++  // in the copy loop turned a negative value into a sample far above the bit depth of the
++  // plane (e.g. -1 into 65535 in a 10-bit plane), and code that relies on the bit depth
++  // then read out of bounds (GHSA-q7mw-2fmm-5q94).
++  for (size_t c = 0; c < image->numcomps; c++) {
++    if (image->comps[c].sgnd) {
++      return {heif_error_Unsupported_feature, heif_suberror_Unsupported_data_version,
++              "JPEG 2000 images with signed components are not supported"};
++    }
++  }
++
+   heif_error error = heif_image_create(width, height, colorspace, chroma, out_img);
+   if (error.code) {
+     return error;
+@@ -493,10 +507,15 @@ heif_error openjpeg_decode_next_image2(void* decoder_raw, heif_image** out_img,
+     // TODO: a SIMD implementation to convert int32 to uint8 would speed this up
+     // https://stackoverflow.com/questions/63774643/how-to-convert-uint32-to-uint8-using-simd-but-not-avx512
+ 
++    // OpenJPEG clamps the decoded values of an unsigned component to the range of its
++    // precision. We clamp them nevertheless: a sample outside of the range of the plane's
++    // bit depth must not leave the plugin, whatever the library does.
++    const OPJ_INT32 max_value = (bit_depth < 31) ? ((OPJ_INT32{1} << bit_depth) - 1) : INT32_MAX;
++
+     if (bit_depth <= 8) {
+       for (int y = 0; y < cheight; y++) {
+         for (int x = 0; x < cwidth; x++) {
+-          p[y * stride + x] = (uint8_t) opj_comp.data[y * cwidth + x];
++          p[y * stride + x] = (uint8_t) std::clamp(opj_comp.data[y * cwidth + x], OPJ_INT32{0}, max_value);
+         }
+       }
+     }
+@@ -504,7 +523,7 @@ heif_error openjpeg_decode_next_image2(void* decoder_raw, heif_image** out_img,
+       uint16_t* p16 = (uint16_t*)p;
+       for (int y = 0; y < cheight; y++) {
+         for (int x = 0; x < cwidth; x++) {
+-          p16[y * stride/2 + x] = (uint16_t) opj_comp.data[y * cwidth + x];
++          p16[y * stride/2 + x] = (uint16_t) std::clamp(opj_comp.data[y * cwidth + x], OPJ_INT32{0}, max_value);
+         }
+       }
+     }
+diff --git a/tests/CMakeLists.txt b/tests/CMakeLists.txt
+index 34a46e951e37a460b966a243666f88084a6e93b4..7978a133b9f07d2af6a1898ee94db78ebea07af3 100644
+--- a/tests/CMakeLists.txt
++++ b/tests/CMakeLists.txt
+@@ -102,6 +102,7 @@ add_libheif_test(grid_tile_missing)
+ add_libheif_test(iden_declared_size)
+ add_libheif_test(inband_coded_size_limit)
+ add_libheif_test(jpeg2000_openjpeg_grid_limit)
++add_libheif_test(jpeg2000_signed_components)
+ add_libheif_test(item_properties)
+ add_libheif_test(item_writing)
+ add_libheif_test(overlay_amplification)
+diff --git a/tests/jpeg2000_signed_components.cc b/tests/jpeg2000_signed_components.cc
+new file mode 100644
+index 0000000000000000000000000000000000000000..15c20f949ea95171d9c921b40975a447560b870d
+--- /dev/null
++++ b/tests/jpeg2000_signed_components.cc
+@@ -0,0 +1,225 @@
++/*
++  libheif unit tests
++
++  MIT License
++
++  Copyright (c) 2026 Dirk Farin <dirk.farin@gmail.com>
++
++  Permission is hereby granted, free of charge, to any person obtaining a copy
++  of this software and associated documentation files (the "Software"), to deal
++  in the Software without restriction, including without limitation the rights
++  to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
++  copies of the Software, and to permit persons to whom the Software is
++  furnished to do so, subject to the following conditions:
++
++  The above copyright notice and this permission notice shall be included in all
++  copies or substantial portions of the Software.
++
++  THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
++  IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
++  FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
++  AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
++  LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
++  OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
++  SOFTWARE.
++*/
++
++// A JPEG 2000 codestream declares in its SIZ marker, per component, whether the samples are
++// signed. For a signed component OpenJPEG returns negative values. The OpenJPEG decoder
++// plugin copied them into the unsigned samples of the image planes with a plain cast, so
++// that e.g. -1 became 65535 in a plane with a bit depth of 10. Code that relies on the bit
++// depth of a plane (libsharpyuv uses the samples as table indices) then read out of bounds.
++// The plugin now refuses codestreams with signed components.
++//
++// The test encodes a small 10-bit image, sets the sign bit of every component in the SIZ
++// marker of the written file, and decodes it again.
++
++#include "catch_amalgamated.hpp"
++#include "libheif/heif.h"
++
++#include <cstdint>
++#include <cstring>
++#include <string>
++#include <vector>
++
++namespace {
++
++constexpr int W = 32;
++constexpr int H = 32;
++constexpr int BIT_DEPTH = 10;
++
++heif_error write_to_vector(heif_context*, const void* data, size_t size, void* userdata)
++{
++  auto* out = static_cast<std::vector<uint8_t>*>(userdata);
++  const auto* bytes = static_cast<const uint8_t*>(data);
++  out->insert(out->end(), bytes, bytes + size);
++  return heif_error{heif_error_Ok, heif_suberror_Unspecified, "Success"};
++}
++
++
++std::vector<uint8_t> encode_jpeg2000_image()
++{
++  heif_image* img = nullptr;
++  heif_error err = heif_image_create(W, H, heif_colorspace_RGB, heif_chroma_444, &img);
++  REQUIRE(err.code == heif_error_Ok);
++
++  for (heif_channel channel : {heif_channel_R, heif_channel_G, heif_channel_B}) {
++    err = heif_image_add_plane(img, channel, W, H, BIT_DEPTH);
++    REQUIRE(err.code == heif_error_Ok);
++
++    size_t stride = 0;
++    uint8_t* p = heif_image_get_plane2(img, channel, &stride);
++    REQUIRE(p != nullptr);
++    for (int y = 0; y < H; y++) {
++      uint16_t* row = reinterpret_cast<uint16_t*>(p + y * stride);
++      for (int x = 0; x < W; x++) {
++        row[x] = static_cast<uint16_t>((x * 31 + y * 17 + channel * 5) & ((1 << BIT_DEPTH) - 1));
++      }
++    }
++  }
++
++  heif_context* ctx = heif_context_alloc();
++  heif_encoder* encoder = nullptr;
++  err = heif_context_get_encoder_for_format(ctx, heif_compression_JPEG2000, &encoder);
++  REQUIRE(err.code == heif_error_Ok);
++
++  err = heif_context_encode_image(ctx, img, encoder, nullptr, nullptr);
++  INFO("encode: " << err.message);
++  REQUIRE(err.code == heif_error_Ok);
++
++  std::vector<uint8_t> file;
++  heif_writer writer;
++  writer.writer_api_version = 1;
++  writer.write = write_to_vector;
++  err = heif_context_write(ctx, &writer, &file);
++  REQUIRE(err.code == heif_error_Ok);
++
++  heif_encoder_release(encoder);
++  heif_context_free(ctx);
++  heif_image_release(img);
++
++  return file;
++}
++
++
++// Sets the sign bit in the Ssiz field of every component in the SIZ marker segment.
++// Returns the number of components that were changed.
++int make_components_signed(std::vector<uint8_t>& file)
++{
++  // SOC marker (FF4F), directly followed by the SIZ marker (FF51).
++  const uint8_t start[4] = {0xFF, 0x4F, 0xFF, 0x51};
++
++  for (size_t i = 0; i + 4 + 38 < file.size(); i++) {
++    if (memcmp(&file[i], start, 4) != 0) {
++      continue;
++    }
++
++    // After the SIZ marker: Lsiz(2) Rsiz(2) Xsiz(4) Ysiz(4) XOsiz(4) YOsiz(4) XTsiz(4)
++    // YTsiz(4) XTOsiz(4) YTOsiz(4) Csiz(2), then Ssiz(1) XRsiz(1) YRsiz(1) per component.
++    size_t siz = i + 4;
++    int num_components = (file[siz + 36] << 8) | file[siz + 37];
++    if (siz + 38 + 3 * static_cast<size_t>(num_components) > file.size()) {
++      return 0;
++    }
++
++    for (int c = 0; c < num_components; c++) {
++      file[siz + 38 + 3 * c] |= 0x80;
++    }
++    return num_components;
++  }
++
++  return 0;
++}
++
++
++struct DecodeResult
++{
++  heif_error_code code;
++  std::string message;
++  bool has_image;
++  uint32_t largest_sample;
++};
++
++DecodeResult decode(const std::vector<uint8_t>& file)
++{
++  heif_context* ctx = heif_context_alloc();
++  heif_error err = heif_context_read_from_memory_without_copy(ctx, file.data(), file.size(), nullptr);
++  REQUIRE(err.code == heif_error_Ok);
++
++  heif_image_handle* handle = nullptr;
++  err = heif_context_get_primary_image_handle(ctx, &handle);
++  REQUIRE(err.code == heif_error_Ok);
++
++  // Decode without conversion, so that the planes come back as the plugin filled them.
++  heif_image* img = nullptr;
++  err = heif_decode_image(handle, &img, heif_colorspace_undefined, heif_chroma_undefined, nullptr);
++
++  // The message may point into the context, so copy it before the context is freed.
++  DecodeResult result{err.code, err.message ? err.message : "", img != nullptr, 0};
++
++  if (img) {
++    for (heif_channel channel : {heif_channel_Y, heif_channel_Cb, heif_channel_Cr,
++                                 heif_channel_R, heif_channel_G, heif_channel_B}) {
++      if (!heif_image_has_channel(img, channel)) {
++        continue;
++      }
++
++      REQUIRE(heif_image_get_bits_per_pixel_range(img, channel) == BIT_DEPTH);
++
++      size_t stride = 0;
++      const uint8_t* p = heif_image_get_plane_readonly2(img, channel, &stride);
++      REQUIRE(p != nullptr);
++      int w = heif_image_get_width(img, channel);
++      int h = heif_image_get_height(img, channel);
++      for (int y = 0; y < h; y++) {
++        const uint16_t* row = reinterpret_cast<const uint16_t*>(p + y * stride);
++        for (int x = 0; x < w; x++) {
++          if (row[x] > result.largest_sample) {
++            result.largest_sample = row[x];
++          }
++        }
++      }
++    }
++
++    heif_image_release(img);
++  }
++
++  heif_image_handle_release(handle);
++  heif_context_free(ctx);
++  return result;
++}
++
++} // namespace
++
++
++TEST_CASE("JPEG 2000 codestreams with signed components are refused")
++{
++  if (!heif_have_encoder_for_format(heif_compression_JPEG2000) ||
++      !heif_have_decoder_for_format(heif_compression_JPEG2000)) {
++    SKIP("no JPEG 2000 encoder or decoder available");
++  }
++
++  std::vector<uint8_t> file = encode_jpeg2000_image();
++
++  SECTION("control: the unmodified file decodes, with all samples within the bit depth") {
++    DecodeResult result = decode(file);
++    INFO("decode: " << result.message);
++    REQUIRE(result.code == heif_error_Ok);
++    REQUIRE(result.has_image);
++    CHECK(result.largest_sample <= (1u << BIT_DEPTH) - 1);
++  }
++
++  SECTION("signed components") {
++    REQUIRE(make_components_signed(file) > 0);
++
++    DecodeResult result = decode(file);
++    INFO("decode: " << result.message);
++
++    // Whatever the decoder does with such a file, it must not hand out samples above the
++    // bit depth of the plane.
++    CHECK(result.largest_sample <= (1u << BIT_DEPTH) - 1);
++
++    CHECK(result.code == heif_error_Unsupported_feature);
++    CHECK(!result.has_image);
++  }
++}

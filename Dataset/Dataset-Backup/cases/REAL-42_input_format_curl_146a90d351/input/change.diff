@@ -1,0 +1,401 @@
+From 575afad2976e7ac7dc9bcee6a23d763477e92486 Mon Sep 17 00:00:00 2001
+From: David Benjamin <davidben@google.com>
+Date: Sat, 21 Nov 2026 23:17:37 +0100
+Subject: [PATCH] openssl: remove the common name fallback
+
+This is a rebased and slightly edited version of #22845
+
+Closes #23986
+---
+ .../opts/CURLOPT_DOH_SSL_VERIFYHOST.md        |   7 +-
+ .../opts/CURLOPT_PROXY_SSL_VERIFYHOST.md      |   7 +-
+ docs/libcurl/opts/CURLOPT_SSL_VERIFYHOST.md   |   7 +-
+ include/curl/curl.h                           |  12 +-
+ lib/vtls/openssl.c                            | 105 +-----------------
+ tests/http/test_17_ssl_use.py                 |  18 +++
+ tests/http/testenv/certs.py                   |  36 ++++--
+ tests/http/testenv/env.py                     |  18 ++-
+ 8 files changed, 80 insertions(+), 130 deletions(-)
+
+diff --git a/docs/libcurl/opts/CURLOPT_DOH_SSL_VERIFYHOST.md b/docs/libcurl/opts/CURLOPT_DOH_SSL_VERIFYHOST.md
+index 0d2c26f..a1c2f9a 100644
+--- a/docs/libcurl/opts/CURLOPT_DOH_SSL_VERIFYHOST.md
++++ b/docs/libcurl/opts/CURLOPT_DOH_SSL_VERIFYHOST.md
+@@ -42,9 +42,10 @@ When CURLOPT_DOH_SSL_VERIFYHOST(3) is 2, the SSL certificate provided by
+ the DoH server must indicate that the server name is the same as the server
+ name to which you meant to connect to, or the connection fails.
+ 
+-curl considers the DoH server the intended one when the Common Name field or a
+-Subject Alternate Name field in the certificate matches the hostname in the
+-DoH URL to which you told curl to connect.
++curl considers the DoH server the intended one when a name in the Subject
++Alternate Name field in the certificate matches the hostname in the DoH URL to
++which you told curl to connect. Some TLS backends also support the legacy
++Common Name field.
+ 
+ When the *verify* value is set to 1L it is treated the same as 2L. However
+ for consistency with the other *VERIFYHOST* options we suggest use 2 and
+diff --git a/docs/libcurl/opts/CURLOPT_PROXY_SSL_VERIFYHOST.md b/docs/libcurl/opts/CURLOPT_PROXY_SSL_VERIFYHOST.md
+index bc86ed1..b06dc2e 100644
+--- a/docs/libcurl/opts/CURLOPT_PROXY_SSL_VERIFYHOST.md
++++ b/docs/libcurl/opts/CURLOPT_PROXY_SSL_VERIFYHOST.md
+@@ -41,9 +41,10 @@ When CURLOPT_PROXY_SSL_VERIFYHOST(3) is 2, the proxy certificate must
+ indicate that the server is the proxy to which you meant to connect to, or the
+ connection fails.
+ 
+-curl considers the proxy the intended one when the Common Name field or a
+-Subject Alternate Name field in the certificate matches the hostname in the
+-proxy string which you told curl to use.
++curl considers the proxy the intended one when a name in the Subject Alternate
++Name field in the certificate matches the hostname in the proxy string which
++you told curl to use. Some TLS backends also support the legacy Common Name
++field.
+ 
+ If *verify* value is set to 1:
+ 
+diff --git a/docs/libcurl/opts/CURLOPT_SSL_VERIFYHOST.md b/docs/libcurl/opts/CURLOPT_SSL_VERIFYHOST.md
+index d4c0ae9..d485596 100644
+--- a/docs/libcurl/opts/CURLOPT_SSL_VERIFYHOST.md
++++ b/docs/libcurl/opts/CURLOPT_SSL_VERIFYHOST.md
+@@ -42,9 +42,10 @@ indicate that it was made for the hostname or address curl connects to, or the
+ connection fails. The certificate has to have the same name as is used in the
+ URL you operate against.
+ 
+-curl considers the server the intended one when the Common Name field or a
+-Subject Alternate Name field in the certificate matches the hostname in the
+-URL to which you told curl to connect.
++curl considers the server the intended one when a name in the Subject
++Alternate Name field in the certificate matches the hostname in the URL to
++which you told curl to connect. Some TLS backends also support the legacy
++Common Name field.
+ 
+ When the *verify* value is 0, the connection succeeds regardless of the names
+ in the certificate. Use that ability with caution.
+diff --git a/include/curl/curl.h b/include/curl/curl.h
+index ccc9a09..3050889 100644
+--- a/include/curl/curl.h
++++ b/include/curl/curl.h
+@@ -1432,9 +1432,9 @@ typedef enum {
+    */
+   CURLOPT(CURLOPT_HTTPGET, CURLOPTTYPE_LONG, 80),
+ 
+-  /* Set if we should verify the Common name from the peer certificate in SSL
+-   * handshake, set 1 to check existence, 2 to ensure that it matches the
+-   * provided hostname. */
++  /* Set to 1 or 2 to check if some name in the peer certificate in the SSL
++     handshake matches the provided hostname. Set to 0 to disable this security
++     check. It is enabled by default. */
+   CURLOPT(CURLOPT_SSL_VERIFYHOST, CURLOPTTYPE_LONG, 81),
+ 
+   /* Specify which filename to write all known cookies in after completed
+@@ -2031,9 +2031,9 @@ typedef enum {
+      set 1 to verify. */
+   CURLOPT(CURLOPT_PROXY_SSL_VERIFYPEER, CURLOPTTYPE_LONG, 248),
+ 
+-  /* Set if we should verify the Common name from the proxy certificate in SSL
+-   * handshake, set 1 to check existence, 2 to ensure that it matches
+-   * the provided hostname. */
++  /* Set to 1 or 2 to check if some name in the proxy certificate in the SSL
++     handshake matches the provided hostname. Set to 0 to disable this security
++     check. It is enabled by default. */
+   CURLOPT(CURLOPT_PROXY_SSL_VERIFYHOST, CURLOPTTYPE_LONG, 249),
+ 
+   /* What version to specifically try to use for proxy.
+diff --git a/lib/vtls/openssl.c b/lib/vtls/openssl.c
+index 4132d83..c3eedcb 100644
+--- a/lib/vtls/openssl.c
++++ b/lib/vtls/openssl.c
+@@ -2042,25 +2042,10 @@ static void ossl_close_all(struct Curl_easy *data)
+ 
+ /* ====================================================== */
+ 
+-/* Quote from RFC2818 section 3.1 "Server Identity"
+-
+-   If a subjectAltName extension of type dNSName is present, that MUST
+-   be used as the identity. Otherwise, the (most specific) Common Name
+-   field in the Subject field of the certificate MUST be used. Although
+-   the use of the Common Name is existing practice, it is deprecated and
+-   Certification Authorities are encouraged to use the dNSName instead.
+-
+-   Matching is performed using the matching rules specified by
+-   [RFC2459]. If more than one identity of a given type is present in
+-   the certificate (e.g., more than one dNSName name, a match in any one
+-   of the set is considered acceptable.) Names may contain the wildcard
+-   character * which is considered to match any single domain name
+-   component or component fragment. E.g., *.a.com matches foo.a.com but
+-   not bar.foo.a.com. f*.com matches foo.com but not bar.com.
+-
+-   In some cases, the URI is specified as an IP address rather than a
+-   hostname. In this case, the iPAddress subjectAltName must be present
+-   in the certificate and must exactly match the IP in the URI.
++/* See RFC9525. Historically, this function checked both subjectAltName and
++   the Common Name in the Subject field. This was deprecated since RFC2818.
++   Checking it was downgraded to a SHOULD in RFC6125 and finally removed in
++   RFC9525.
+ 
+    This function is now used from ngtcp2 (QUIC) as well.
+  */
+@@ -2079,8 +2064,6 @@ static CURLcode ossl_verifyhost(struct Curl_easy *data,
+   struct in_addr addr;
+ #endif
+   CURLcode result = CURLE_OK;
+-  bool dNSName = FALSE; /* if a dNSName field exists in the cert */
+-  bool iPAddress = FALSE; /* if an iPAddress field exists in the cert */
+   size_t hostlen = strlen(peer->origin->hostname);
+ 
+   (void)conn;
+@@ -2129,11 +2112,6 @@ static CURLcode ossl_verifyhost(struct Curl_easy *data,
+       /* get a handle to alternative name number i */
+       const GENERAL_NAME *check = sk_GENERAL_NAME_value(altnames, i);
+ 
+-      if(check->type == GEN_DNS)
+-        dNSName = TRUE;
+-      else if(check->type == GEN_IPADD)
+-        iPAddress = TRUE;
+-
+       /* only check alternatives of the same type the target is */
+       if(check->type == target) {
+         /* get data and length */
+@@ -2169,7 +2147,7 @@ static CURLcode ossl_verifyhost(struct Curl_easy *data,
+   if(matched)
+     /* an alternative name matched */
+     ;
+-  else if(dNSName || iPAddress) {
++  else {
+     const char *tname = (peer->type == CURL_SSL_PEER_DNS) ? "hostname" :
+                         (peer->type == CURL_SSL_PEER_IPV4) ?
+                         "IPv4 address" : "IPv6 address";
+@@ -2179,79 +2157,6 @@ static CURLcode ossl_verifyhost(struct Curl_easy *data,
+           "target %s '%s'", tname, peer->origin->user_hostname);
+     result = CURLE_PEER_FAILED_VERIFICATION;
+   }
+-  else {
+-    /* we have to look to the last occurrence of a commonName in the
+-       distinguished one to get the most significant one. */
+-    int i = -1;
+-    unsigned char *cn = NULL;
+-    size_t cnlen = 0;
+-    bool free_cn = FALSE;
+-
+-    /* The following is done because of a bug in 0.9.6b */
+-    const X509_NAME *name = X509_get_subject_name(server_cert);
+-    if(name) {
+-      int j;
+-      while((j = X509_NAME_get_index_by_NID(name, NID_commonName, i)) >= 0)
+-        i = j;
+-    }
+-
+-    /* we have the name entry and we now convert this to a string
+-       that we can use for comparison. Doing this we support BMPstring,
+-       UTF8, etc. */
+-
+-    if(i >= 0) {
+-      const ASN1_STRING *tmp =
+-        X509_NAME_ENTRY_get_data(X509_NAME_get_entry(name, i));
+-
+-      /* In OpenSSL 0.9.7d and earlier, ASN1_STRING_to_UTF8 fails if the input
+-         is already UTF-8 encoded. We check for this case and copy the raw
+-         string manually to avoid the problem. This code can be made
+-         conditional in the future when OpenSSL has been fixed. */
+-      if(tmp) {
+-        if(ASN1_STRING_type(tmp) == V_ASN1_UTF8STRING) {
+-          cnlen = ossl_ASN1_STRING_get_length(tmp);
+-          cn = (unsigned char *)CURL_UNCONST(ASN1_STRING_get0_data(tmp));
+-        }
+-        else { /* not a UTF8 name */
+-          const int utf8len = ASN1_STRING_to_UTF8(&cn, tmp);
+-          if(utf8len < 0)
+-            cnlen = 0;
+-          else
+-            cnlen = (size_t)utf8len;
+-          free_cn = TRUE;
+-        }
+-
+-        if((cnlen == 0) || !cn)
+-          result = CURLE_OUT_OF_MEMORY;
+-        else if(memchr(cn, '\0', cnlen)) {
+-          /* there was a null-terminator before the end of string, this
+-             cannot match and we return failure! */
+-          failf(data, "SSL: illegal cert name field");
+-          result = CURLE_PEER_FAILED_VERIFICATION;
+-        }
+-      }
+-    }
+-
+-    if(result)
+-      /* error already detected, pass through */
+-      ;
+-    else if(!cn) {
+-      failf(data, "SSL: unable to obtain common name from peer certificate");
+-      result = CURLE_PEER_FAILED_VERIFICATION;
+-    }
+-    else if(!Curl_cert_hostcheck((const char *)cn, cnlen,
+-                                 peer->origin->hostname, hostlen)) {
+-      failf(data, "SSL: certificate subject name '%.*s' does not match "
+-            "target hostname '%s'", (int)cnlen, cn,
+-            peer->origin->user_hostname);
+-      result = CURLE_PEER_FAILED_VERIFICATION;
+-    }
+-    else {
+-      infof(data, " common name: %.*s (matched)", (int)cnlen, cn);
+-    }
+-    if(free_cn)
+-      OPENSSL_free(cn);
+-  }
+ 
+   return result;
+ }
+diff --git a/tests/http/test_17_ssl_use.py b/tests/http/test_17_ssl_use.py
+index 656534b..fdd452e 100644
+--- a/tests/http/test_17_ssl_use.py
++++ b/tests/http/test_17_ssl_use.py
+@@ -634,3 +634,21 @@ class TestSSLUse:
+         r = curl.http_get(url=url, alpn_proto=proto)
+         # CURLE_SSL_CONNECT_ERROR or CURLE_PEER_FAILED_VERIFICATION
+         assert r.exit_code in [35, 60], f'{r.dump_logs()}'
++
++    @pytest.mark.parametrize("proto", Env.http_protos())
++    def test_17_25_no_common_name_fallback(self, env: Env, proto, httpd, nghttpx):
++        if env.curl_uses_lib('mbedtls') or \
++           env.curl_uses_lib('gnutls') or \
++           env.curl_uses_lib('schannel') or \
++           env.curl_uses_lib('wolfssl'):
++            pytest.skip("TLS library has not yet been updated for RFC 9525")
++        httpd.set_domain1_cred_name('domain-in-common-name-only')
++        httpd.reload_if_config_changed()
++        if proto == 'h3':
++            nghttpx.set_cred_name('domain-in-common-name-only')
++            nghttpx.reload_if_config_changed()
++        curl = CurlClient(env=env)
++        url = f'https://{env.authority_for(env.domain1, proto)}/curltest/sslinfo'
++        r = curl.http_get(url=url, alpn_proto=proto)
++        # CURLE_PEER_FAILED_VERIFICATION
++        assert r.exit_code == 60, f'{r.dump_logs()}'
+diff --git a/tests/http/testenv/certs.py b/tests/http/testenv/certs.py
+index 2692635..ba735d0 100644
+--- a/tests/http/testenv/certs.py
++++ b/tests/http/testenv/certs.py
+@@ -91,7 +91,8 @@ class CertificateSpec:
+                  valid_to: timedelta = timedelta(days=89),
+                  client: bool = False,
+                  check_valid: bool = True,
+-                 sub_specs: Optional[List['CertificateSpec']] = None):
++                 sub_specs: Optional[List['CertificateSpec']] = None,
++                 domain_in_common_name_only: bool = False):
+         self._name = name
+         self.domains = domains
+         self.client = client
+@@ -102,6 +103,7 @@ class CertificateSpec:
+         self.valid_to = valid_to
+         self.sub_specs = sub_specs
+         self.check_valid = check_valid
++        self.domain_in_common_name_only = domain_in_common_name_only
+ 
+     @property
+     def name(self) -> Optional[str]:
+@@ -390,7 +392,8 @@ class TestCA:
+         if spec.domains and len(spec.domains):
+             return cls._make_server_credentials(name=spec.name, domains=spec.domains,
+                                                 issuer=issuer, valid_from=valid_from,
+-                                                valid_to=valid_to, key_type=key_type)
++                                                valid_to=valid_to, key_type=key_type,
++                                                domain_in_common_name_only=spec.domain_in_common_name_only)
+         if spec.client:
+             return cls._make_client_credentials(name=spec.name, issuer=issuer,
+                                                 email=spec.email, valid_from=valid_from,
+@@ -472,7 +475,8 @@ class TestCA:
+         )
+ 
+     @staticmethod
+-    def _add_leaf_usages(csr: Any, domains: List[str], issuer: Credentials) -> Any:
++    def _add_leaf_usages(csr: Any, domains: List[str], issuer: Credentials,
++                         domain_in_common_name_only: bool = False) -> Any:
+         names = []
+         for name in domains:
+             m = re.match(r'dns:(.+)', name)
+@@ -484,7 +488,7 @@ class TestCA:
+                 except ValueError:
+                     names.append(x509.DNSName(name))
+ 
+-        return csr.add_extension(
++        csr = csr.add_extension(
+             x509.BasicConstraints(ca=False, path_length=None),
+             critical=True,
+         ).add_extension(
+@@ -492,9 +496,12 @@ class TestCA:
+                 issuer.certificate.extensions.get_extension_for_class(
+                     x509.SubjectKeyIdentifier).value),
+             critical=False
+-        ).add_extension(
+-            x509.SubjectAlternativeName(names), critical=True,
+-        ).add_extension(
++        )
++        if not domain_in_common_name_only:
++            csr = csr.add_extension(
++                x509.SubjectAlternativeName(names), critical=True,
++            )
++        return csr.add_extension(
+             x509.ExtendedKeyUsage([
+                 ExtendedKeyUsageOID.SERVER_AUTH,
+             ]),
+@@ -554,13 +561,24 @@ class TestCA:
+                                  key_type: Any,
+                                  valid_from: timedelta = timedelta(days=-1),
+                                  valid_to: timedelta = timedelta(days=89),
++                                 domain_in_common_name_only: bool = False,
+                                  ) -> Credentials:
+         pkey = _private_key(key_type=key_type)
+-        subject = cls._make_x509_name(common_name=name, parent=issuer.subject)
++        common_name = name
++        if domain_in_common_name_only:
++            if len(domains) != 1:
++                raise CertError("domain_in_common_name_only requires exactly one domain")
++            # Use the first domain as the common name, instead of `name`. This
++            # allows `name` to still be a unique name for reconfiguring the
++            # server.
++            common_name = domains[0]
++
++        subject = cls._make_x509_name(common_name=common_name, parent=issuer.subject)
+         csr = cls._make_csr(subject=subject,
+                             issuer_subject=issuer.certificate.subject, pkey=pkey,
+                             valid_from_delta=valid_from, valid_until_delta=valid_to)
+-        csr = cls._add_leaf_usages(csr, domains=domains, issuer=issuer)
++        csr = cls._add_leaf_usages(csr, domains=domains, issuer=issuer,
++                                   domain_in_common_name_only=domain_in_common_name_only)
+         cert = csr.sign(private_key=issuer.private_key,
+                         algorithm=hashes.SHA256(),
+                         backend=default_backend())
+diff --git a/tests/http/testenv/env.py b/tests/http/testenv/env.py
+index dbe813a..bef1452 100644
+--- a/tests/http/testenv/env.py
++++ b/tests/http/testenv/env.py
+@@ -235,14 +235,20 @@ class EnvConfig:
+                 ],
+             ),
+             CertificateSpec(
+-                name='embedded-zero',
+-                domains=[f'{self.domain1}\0actually.{self.domain2}'],
+-                key_type='rsa2048',
++                name="embedded-zero",
++                domains=[f"{self.domain1}\0actually.{self.domain2}"],
++                key_type="rsa2048",
+             ),
+             CertificateSpec(
+-                name='embedded-zero-wildcard',
+-                domains=[f'*.{self.tld}\0actually.{self.domain2}'],
+-                key_type='rsa2048',
++                name="embedded-zero-wildcard",
++                domains=[f"*.{self.tld}\0actually.{self.domain2}"],
++                key_type="rsa2048",
++            ),
++            CertificateSpec(
++                name="domain-in-common-name-only",
++                domains=[self.domain1],
++                key_type="rsa2048",
++                domain_in_common_name_only=True,
+             ),
+         ]
+ 
+-- 
+2.39.5
+

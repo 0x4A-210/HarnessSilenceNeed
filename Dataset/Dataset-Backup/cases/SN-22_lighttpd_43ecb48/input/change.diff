@@ -1,0 +1,265 @@
+diff --git a/src/h2.c b/src/h2.c
+index 2e07678f2183fe64af6194bde70c7baf6d4d3c4f..59b9eff8b2bfea599db8088e7d917635d9e1394d 100644
+--- a/src/h2.c
++++ b/src/h2.c
+@@ -1272,6 +1272,7 @@ h2_recv_data (connection * const con, const uint8_t * const s, const uint32_t le
+ 
+ 
+ __attribute_cold__
++__attribute_noinline__
+ static void h2_recv_expect_100 (request_st * const r);
+ 
+ static handler_t
+@@ -2617,7 +2618,7 @@ h2_send_headers_hoff (request_st * const r, connection * const con, const char *
+ __attribute_cold__
+ __attribute_noinline__
+ static void
+-h2_send_headers_block (request_st * const r, connection * const con, const char *hdrs, const uint32_t hlen, uint32_t flags)
++h2_send_headers_block (request_st * const r, connection * const con, char *hdrs, const uint32_t hlen, uint32_t flags)
+ {
+     unsigned short hoff[8192]; /* max num header lines + 3; 16k on stack */
+     hoff[0] = 1;                         /* number of lines */
+@@ -2726,7 +2727,7 @@ h2_send_headers_hoff (request_st * const r, connection * const con, const char *
+ 
+ 
+ static void
+-h2_send_1xx_block (request_st * const r, connection * const con, const char * const hdrs, const uint32_t hlen)
++h2_send_1xx_block (request_st * const r, connection * const con, char * const hdrs, const uint32_t hlen)
+ {
+     h2_send_headers_block(r, con, hdrs, hlen, 0);
+ }
+@@ -2754,10 +2755,16 @@ h2_send_1xx (request_st * const r, connection * const con)
+         }
+         buffer_append_str2(b, CONST_STR_LEN("\r\n"), k, klen);
+         buffer_append_str2(b, CONST_STR_LEN(": "), ds->value.ptr, vlen);
++        /*(line folding should have been unfolded
++         * before being adding to r->resp_headers)*/
+     }
+     buffer_append_string_len(b, CONST_STR_LEN("\r\n\r\n"));
+ 
+-    h2_send_1xx_block(r, con, BUF_PTR_LEN(b));
++    if (buffer_clen(b) <= UINT16_MAX)
++        h2_send_1xx_block(r, con, BUF_PTR_LEN(b));
++    else
++        log_error(r->conf.errh, __FILE__, __LINE__,
++          "intermediate response headers too large for %s", r->uri.path.ptr);
+ 
+     chunk_buffer_release(b);
+     return 1; /* for http_response_send_1xx */
+@@ -2789,6 +2796,7 @@ h2_send_100_continue (request_st * const r, connection * const con)
+ 
+ 
+ __attribute_cold__
++__attribute_noinline__
+ static void
+ h2_recv_expect_100 (request_st * const r)
+ {
+@@ -2826,6 +2834,8 @@ h2_send_end_stream_trailers (request_st * const r, connection * const con, char
+     hoff[0] = 1;                         /* number of lines */
+     hoff[1] = 0;                         /* base offset for all lines */
+     /*hoff[2] = ...;*/                   /* offset from base for 2nd line */
++    /*(unfolding occurs in http_request_trailers_check()
++     * called from http_chunk_decode_append_trailers())*/
+     uint32_t rc = http_header_parse_hoff(trailers, tlen, hoff);
+     if (rc != tlen || hoff[0] >= sizeof(hoff)/sizeof(hoff[0])-1
+         || 1 == hoff[0]) { /*(initial blank line)*/
+@@ -2869,6 +2879,7 @@ h2_send_cqheaders (request_st * const r, connection * const con)
+     uint32_t flags = (r->resp_body_finished && NULL == c->next)
+       ? H2_FLAG_END_STREAM
+       : 0;
++    /* XXX: add field validation if this code is ever enabled */
+     h2_send_headers_block(r, con, c->mem->ptr + c->offset, len, flags);
+     chunkqueue_mark_written(&r->write_queue, len);
+ }
+diff --git a/src/http_header.c b/src/http_header.c
+index dc1049a00ad970afc3a33d2a255e2f3cf359deaf..2fdb182b4ade95288fe4951005c90febf34b6e6b 100644
+--- a/src/http_header.c
++++ b/src/http_header.c
+@@ -367,18 +367,54 @@ void http_header_env_append(request_st * const r, const char *k, uint32_t klen,
+ }
+ 
+ 
++/*(independent func to further isolate cold path)*/
++__attribute_cold__
++static void
++http_header_parse_unfold_impl (char * const restrict b)
++{
++    if (b[-2] == '\r') b[-2] = ' ';
++    b[-1] = ' ';
++}
++
++
+ uint32_t
+-http_header_parse_hoff (const char *n, const uint32_t clen, unsigned short hoff[8192])
++http_header_parse_hoff (char *n, const uint32_t clen, unsigned short hoff[8192])
+ {
++    /* note: callers must check for field block ending line "\r\n" if required
++     * or else a smuggled "\n" might prematurely truncate the field block */
++
++    /* note: removal of line folding occurs for any line (after first line)
++     * which begins ' ' or '\t', including for lines ending "\n" (rather than
++     * "\r\n"); in prior code, lines ending "\n" would be rejected if policy
++     * http_header_strict was in effect. */
++
++    /* note: in the code below, HTTP/1.x reqline followed by first line starting
++     * ' ' or '\t' will be folded into reqline, resulting in at least two spaces
++     * consecutively, which http_request_parse_reqline() will reject due to
++     * multiple spaces between URI and protocol, or URI starting with space. */
++
+     uint32_t hlen = 0;
+-    for (const char *b; (n = memchr((b = n),'\n',clen-hlen)); ++n) {
++    for (char *b; (n = memchr((b = n),'\n',clen-hlen)); ++n) {
+         uint32_t x = (uint32_t)(n - b + 1);
+         hlen += x;
+-        if (x <= 2 && (x == 1 || n[-1] == '\r')) {
++        if (__builtin_expect( (x <= 2), 0) && (x == 1 || n[-1] == '\r')) {
++            /* "\r\n" (or "\n") ends headers (expect false except last line) */
+             hoff[hoff[0]+1] = hlen;
+             return hlen;
+         }
+-        if (++hoff[0] >= /*sizeof(hoff)/sizeof(hoff[0])-1*/ 8192-1) break;
++        else if ((   __builtin_expect( (b[0] == ' '), 0)
++                  || __builtin_expect( (b[0] == '\t'), 0))
++                 && hlen != x) { /*(true except first line)*/
++            /* line folding; unfold (cold code path) */
++            http_header_parse_unfold_impl(b);
++            /* update hoff[] offset for current line (further below) */
++        }
++        else {
++            ++hoff[0];
++            /* update hoff[] offset for next line (further below) */
++            if (__builtin_expect( (hoff[0] >= 8192-1), 0))
++                break;                        /*sizeof(hoff)/sizeof(hoff[0])-1*/
++        }
+         hoff[hoff[0]] = hlen;
+     }
+     return 0;
+diff --git a/src/http_header.h b/src/http_header.h
+index c3498a7cb08bb4b526f2628e863f33e46bcffcbe..e7f5d1e9c2abd06b5b894bec4a71c9c9c36870ce 100644
+--- a/src/http_header.h
++++ b/src/http_header.h
+@@ -133,6 +133,6 @@ void http_header_env_set(request_st *r, const char *k, uint32_t klen, const char
+ void http_header_env_append(request_st *r, const char *k, uint32_t klen, const char *v, uint32_t vlen);
+ 
+ __attribute_hot__
+-uint32_t http_header_parse_hoff (const char *n, const uint32_t clen, unsigned short hoff[8192]);
++uint32_t http_header_parse_hoff (char *n, const uint32_t clen, unsigned short hoff[8192]);
+ 
+ #endif
+diff --git a/src/request.c b/src/request.c
+index b613d6f036408c64d3b6773f14f8e366b12afb3c..4cab2cebb822106ad1ab33afb5c12d734971c350 100644
+--- a/src/request.c
++++ b/src/request.c
+@@ -1114,14 +1114,6 @@ static const char * http_request_field_check_name_h2(const char * const restrict
+ static int http_request_parse_headers(request_st * const restrict r, char * const restrict ptr, const unsigned short * const restrict hoff, const unsigned int http_parseopts) {
+     const unsigned int http_header_strict = (http_parseopts & HTTP_PARSEOPT_HEADER_STRICT);
+ 
+-  #if 0 /*(not checked here; will later result in invalid label for HTTP header)*/
+-    int i = hoff[2];
+-
+-    if (ptr[i] == ' ' || ptr[i] == '\t') {
+-        return http_request_header_line_invalid(r, 400, "WS at the start of first line -> 400");
+-    }
+-  #endif
+-
+     for (int i = 2; i < hoff[0]; ++i) {
+         const char *k = ptr + hoff[i];
+         /* one past last line hoff[hoff[0]] is to final "\r\n" */
+@@ -1173,20 +1165,6 @@ static int http_request_parse_headers(request_st * const restrict r, char * cons
+         /* remove leading whitespace from value */
+         while (*v == ' ' || *v == '\t') ++v;
+ 
+-        for (; i+1 <= hoff[0]; ++i) {
+-            end = ptr + hoff[i+1];
+-            if (end[0] != ' ' && end[0] != '\t') break;
+-
+-            /* line folding */
+-          #ifdef __COVERITY__
+-            force_assert(end - k >= 2);
+-          #endif
+-            if (end[-2] == '\r')
+-                end[-2] = ' ';
+-            else if (http_header_strict)
+-                return http_request_header_line_invalid(r, 400, "missing CR before LF in header -> 400");
+-            end[-1] = ' ';
+-        }
+       #ifdef __COVERITY__
+         /*(buf holding k has non-zero request-line, so end[-2] valid)*/
+         force_assert(end >= k + 2);
+@@ -1529,41 +1507,6 @@ http_request_trailers_check (request_st * const restrict r, char *t, uint32_t tl
+     for (int i = 1; i < hoff[0]; ++i) {
+         const char *k = t + hoff[i]; /*t + ((i > 1) ? hoff[i] : 0);*/
+         const char *end = t + hoff[i+1];
+-      #if 0 /* (let validation fail below on leading WS line folding) */
+-        if (   __builtin_expect( (*k == ' '),  0)
+-            || __builtin_expect( (*k == '\t'), 0)) {
+-          #if 0
+-            /* XXX: ??? strict policy option: always reject ???
+-             *   ? always reject line folding in trailers? */
+-            return http_request_header_line_invalid(r, 400,
+-              "invalid header line folding in trailers");
+-          #else
+-            if (i == 1)
+-                return http_request_header_line_invalid(r, 400,
+-                  "invalid header line folding in trailers");
+-            /* skip over line wrapping/folding (deprecated)
+-             * but value is still validated strictly */
+-          #ifdef __COVERITY__
+-            /*(k has at least " \n" by now, so end[-2] valid)*/
+-            force_assert(end >= k + 2);
+-          #endif
+-            if (end[-2] != '\r') /*(header line must end "\r\n")*/
+-                return http_request_header_line_invalid(r, 400,
+-                  "missing CR before LF in trailer");
+-            /*(enforce strict policy for trailers)*/
+-            const int http_header_strict = 1;
+-            const char * const x =
+-              http_request_field_check_value(k, (uint32_t)(end - k - 2),
+-                                             http_header_strict);
+-            if (x)
+-                return http_request_header_char_invalid(r, *x,
+-                  "invalid character in trailer");
+-            /* (if input were writable, could overwrite prior line ending "\r\n"
+-             *  with spaces to remove the line folding) */
+-            continue;
+-          #endif
+-        }
+-      #endif
+         const char *v = memchr(k, ':', end-k);
+         if (NULL == v)
+             return http_request_header_line_invalid(r, 400,
+diff --git a/src/t/test_request.c b/src/t/test_request.c
+index cda32f7573bba65353cb5373a995c04a192201de..3600030d406b5de9e6ce4577780e7cffac230799 100644
+--- a/src/t/test_request.c
++++ b/src/t/test_request.c
+@@ -23,7 +23,7 @@ static void test_request_reset(request_st * const r)
+ 
+ static void run_http_request_parse(request_st * const r, int line, int status, const char *desc, const char *req, size_t reqlen)
+ {
+-    unsigned short hloffsets[32];
++    unsigned short hloffsets[8192];
+     char hdrs[1024];
+     test_request_reset(r);
+     assert(reqlen < sizeof(hdrs));
+@@ -31,11 +31,17 @@ static void run_http_request_parse(request_st * const r, int line, int status, c
+     hloffsets[0] = 1;
+     hloffsets[1] = 0;
+     hloffsets[2] = 0;
+-    for (const char *n=req, *end=req+reqlen; (n=memchr(n,'\n',end-n)); ++n) {
+-        if (++hloffsets[0] >= sizeof(hloffsets)/sizeof(*hloffsets)) break;
+-        hloffsets[hloffsets[0]] = n - req + 1;
++
++    /* line folding is handled transparently in http_header_parse_hoff() */
++    uint32_t hlen = http_header_parse_hoff(hdrs, reqlen, hloffsets);
++    if (!hlen) {
++        fprintf(stderr,
++                "%s.%d: %s() failed for test %s\n",
++                __FILE__, line, "http_header_parse_hoff", desc);
++        fflush(stderr);
++        abort();
+     }
+-    --hloffsets[0]; /*(ignore final blank line "\r\n" ending headers)*/
++
+     const int proto_default_port = 80;
+     int http_status =
+       http_request_parse_hoff(r, hdrs, hloffsets, proto_default_port);

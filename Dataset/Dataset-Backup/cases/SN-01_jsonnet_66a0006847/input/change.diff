@@ -1,0 +1,867 @@
+diff --git a/case_studies/micromanage/validate.py b/case_studies/micromanage/validate.py
+index 91c716b613498c99e6cbd2a2440a1d4a184bfad5..1519d91dce1d20a9f7678e944ca0517917d9e86a 100644
+--- a/case_studies/micromanage/validate.py
++++ b/case_studies/micromanage/validate.py
+@@ -38,8 +38,8 @@ def err(path, msg, note=None):
+     raise ConfigError('%s: %s' % (render_path(path), msg), note)
+ 
+ _KEYWORDS = {
+-    'import', 'importstr', 'function', 'self', 'super', 'assert', 'if', 'then',
+-    'else', 'for', 'in', 'local', 'tailstrict', 'true', 'false', 'null', 'error',
++    'import', 'importstr', 'importbin', 'function', 'self', 'super', 'assert', 'if',
++    'then', 'else', 'for', 'in', 'local', 'tailstrict', 'true', 'false', 'null', 'error',
+ }
+ 
+ def _isidentifier(name):
+diff --git a/core/ast.h b/core/ast.h
+index c9032c09361f32439e4f4ee6be2aa42572787af0..b0f614848a14a18e6cd91d9028a9521c60ebbfc7 100644
+--- a/core/ast.h
++++ b/core/ast.h
+@@ -45,6 +45,7 @@ enum ASTType {
+     AST_FUNCTION,
+     AST_IMPORT,
+     AST_IMPORTSTR,
++    AST_IMPORTBIN,
+     AST_INDEX,
+     AST_IN_SUPER,
+     AST_LITERAL_BOOLEAN,
+@@ -80,6 +81,7 @@ static inline std::string ASTTypeToString(ASTType type)
+         case AST_FUNCTION: return "AST_FUNCTION";
+         case AST_IMPORT: return "AST_IMPORT";
+         case AST_IMPORTSTR: return "AST_IMPORTSTR";
++        case AST_IMPORTBIN: return "AST_IMPORTBIN";
+         case AST_INDEX: return "AST_INDEX";
+         case AST_IN_SUPER: return "AST_IN_SUPER";
+         case AST_LITERAL_BOOLEAN: return "AST_LITERAL_BOOLEAN";
+@@ -455,6 +457,15 @@ struct Importstr : public AST {
+     }
+ };
+ 
++/** Represents importbin "file". */
++struct Importbin : public AST {
++    LiteralString *file;
++    Importbin(const LocationRange &lr, const Fodder &open_fodder, LiteralString *file)
++        : AST(lr, AST_IMPORTBIN, open_fodder), file(file)
++    {
++    }
++};
++
+ /** Represents both e[e] and the syntax sugar e.f.
+  *
+  * One of index and id will be nullptr before desugaring.  After desugaring id will be nullptr.
+@@ -647,8 +658,8 @@ struct ObjectField {
+ 
+     ObjectField(enum Kind kind, const Fodder &fodder1, const Fodder &fodder2,
+                 const Fodder &fodder_l, const Fodder &fodder_r, enum Hide hide, bool super_sugar,
+-                bool method_sugar, AST *expr1, const Identifier *id, const LocationRange &id_lr, 
+-                const ArgParams &params, bool trailing_comma, const Fodder &op_fodder, AST *expr2, 
++                bool method_sugar, AST *expr1, const Identifier *id, const LocationRange &id_lr,
++                const ArgParams &params, bool trailing_comma, const Fodder &op_fodder, AST *expr2,
+                 AST *expr3, const Fodder &comma_fodder)
+         : kind(kind),
+           fodder1(fodder1),
+diff --git a/core/desugarer.cpp b/core/desugarer.cpp
+index 9244e1a4760b8d3b6f0ddc20f8bcbb4073b5ae8e..956be9eabbcca7701815b9ca441de1e0955637de 100644
+--- a/core/desugarer.cpp
++++ b/core/desugarer.cpp
+@@ -772,6 +772,12 @@ class Desugarer {
+             desugar(file, obj_level);
+             ast->file = dynamic_cast<LiteralString *>(file);
+ 
++        } else if (auto *ast = dynamic_cast<Importbin *>(ast_)) {
++            // TODO(dcunnin): Abstract this into a template function if it becomes more common.
++            AST *file = ast->file;
++            desugar(file, obj_level);
++            ast->file = dynamic_cast<LiteralString *>(file);
++
+         } else if (auto *ast = dynamic_cast<InSuper *>(ast_)) {
+             desugar(ast->element, obj_level);
+ 
+diff --git a/core/formatter.cpp b/core/formatter.cpp
+index 5161f2b92294e5185301e9e07b524719ee351221..e8e35bb71895959fc339b15580be968081f694ea 100644
+--- a/core/formatter.cpp
++++ b/core/formatter.cpp
+@@ -67,7 +67,7 @@ static AST *left_recursive_deep(AST *ast_)
+  * \param fodder The fodder to print
+  * \param space_before Whether a space should be printed before any other output.
+  * \param separate_token If the last fodder was an interstitial, whether a space should follow it.
+- * \param final Whether fodder is the last one in 
++ * \param final Whether fodder is the last one in
+  */
+ void fodder_fill(std::ostream &o, const Fodder &fodder, bool space_before, bool separate_token, bool final)
+ {
+@@ -414,6 +414,10 @@ class Unparser {
+             o << "importstr";
+             unparse(ast->file, true);
+ 
++        } else if (auto *ast = dynamic_cast<const Importbin *>(ast_)) {
++            o << "importbin";
++            unparse(ast->file, true);
++
+         } else if (auto *ast = dynamic_cast<const InSuper *>(ast_)) {
+             unparse(ast->element, true);
+             fill(ast->inFodder, true, true);
+@@ -1784,6 +1788,11 @@ class FixIndentation {
+             Indent new_indent = newIndent(open_fodder(ast->file), indent, column + 1);
+             expr(ast->file, new_indent, true);
+ 
++        } else if (auto *ast = dynamic_cast<Importbin *>(ast_)) {
++            column += 9;  // importbin
++            Indent new_indent = newIndent(open_fodder(ast->file), indent, column + 1);
++            expr(ast->file, new_indent, true);
++
+         } else if (auto *ast = dynamic_cast<InSuper *>(ast_)) {
+             expr(ast->element, indent, space_before);
+             fill(ast->inFodder, true, true, indent.lineUp);
+diff --git a/core/lexer.cpp b/core/lexer.cpp
+index 1e0ae72b0a5353bd30b0856f14254113b9e5f97e..6379e7b9628098140772cee7adea71dfa2a187b4 100644
+--- a/core/lexer.cpp
++++ b/core/lexer.cpp
+@@ -190,6 +190,7 @@ static const std::map<std::string, Token::Kind> keywords = {
+     {"if", Token::IF},
+     {"import", Token::IMPORT},
+     {"importstr", Token::IMPORTSTR},
++    {"importbin", Token::IMPORTBIN},
+     {"in", Token::IN},
+     {"local", Token::LOCAL},
+     {"null", Token::NULL_LIT},
+diff --git a/core/lexer.h b/core/lexer.h
+index d260d468e2c55197f03707965e76f41b61283f09..c630d3e801136cb8ff43ae5ac5ca000bc5c0fb3c 100644
+--- a/core/lexer.h
++++ b/core/lexer.h
+@@ -263,6 +263,7 @@ struct Token {
+         IF,
+         IMPORT,
+         IMPORTSTR,
++        IMPORTBIN,
+         IN,
+         LOCAL,
+         NULL_LIT,
+@@ -346,6 +347,7 @@ struct Token {
+             case IF: return "if";
+             case IMPORT: return "import";
+             case IMPORTSTR: return "importstr";
++            case IMPORTBIN: return "importbin";
+             case IN: return "in";
+             case LOCAL: return "local";
+             case NULL_LIT: return "null";
+diff --git a/core/lexer_test.cpp b/core/lexer_test.cpp
+index d49f9e5ce634786c05176cbaca03bfd10e6e1c38..090e351a9ba0604f791613ca1806760af7f9e0e2 100644
+--- a/core/lexer_test.cpp
++++ b/core/lexer_test.cpp
+@@ -309,6 +309,7 @@ TEST(Lexer, TestKeywords)
+     testLex("if", "if", {Token(Token::Kind::IF, "if")}, "");
+     testLex("import", "import", {Token(Token::Kind::IMPORT, "import")}, "");
+     testLex("importstr", "importstr", {Token(Token::Kind::IMPORTSTR, "importstr")}, "");
++    testLex("importbin", "importbin", {Token(Token::Kind::IMPORTBIN, "importbin")}, "");
+     testLex("in", "in", {Token(Token::Kind::IN, "in")}, "");
+     testLex("local", "local", {Token(Token::Kind::LOCAL, "local")}, "");
+     testLex("null", "null", {Token(Token::Kind::NULL_LIT, "null")}, "");
+diff --git a/core/libjsonnet.cpp b/core/libjsonnet.cpp
+index c5f0c3099a75d6783317641c8fa673f33f80ae7c..2d353368d1328982270647b0ab9c97a6c724311b 100644
+--- a/core/libjsonnet.cpp
++++ b/core/libjsonnet.cpp
+@@ -45,12 +45,20 @@ static void memory_panic(void)
+ static char *from_string(JsonnetVm *vm, const std::string &v)
+ {
+     char *r = jsonnet_realloc(vm, nullptr, v.length() + 1);
+-    std::strcpy(r, v.c_str());
++    std::memcpy(r, v.c_str(), v.length() + 1);
+     return r;
+ }
+ 
+-static char *default_import_callback(void *ctx, const char *dir, const char *file,
+-                                     char **found_here_cptr, int *success);
++static char *from_string_nonull(JsonnetVm *vm, const std::string &v, size_t *buflen)
++{
++    char *r = jsonnet_realloc(vm, nullptr, v.length());
++    std::memcpy(r, v.data(), v.length());
++    *buflen = v.length();
++    return r;
++}
++
++static int default_import_callback(void *ctx, const char *dir, const char *file,
++                                   char **found_here_cptr, char **buf, size_t *buflen);
+ 
+ const char *jsonnet_json_extract_string(JsonnetVm *vm, const struct JsonnetJsonValue *v)
+ {
+@@ -229,8 +237,8 @@ static enum ImportStatus try_path(const std::string &dir, const std::string &rel
+     return IMPORT_STATUS_OK;
+ }
+ 
+-static char *default_import_callback(void *ctx, const char *dir, const char *file,
+-                                     char **found_here_cptr, int *success)
++static int default_import_callback(void *ctx, const char *dir, const char *file,
++                                   char **found_here_cptr, char **buf, size_t *buflen)
+ {
+     auto *vm = static_cast<JsonnetVm *>(ctx);
+ 
+@@ -243,25 +251,23 @@ static char *default_import_callback(void *ctx, const char *dir, const char *fil
+     // If not found, try library search path.
+     while (status == IMPORT_STATUS_FILE_NOT_FOUND) {
+         if (jpaths.size() == 0) {
+-            *success = 0;
+             const char *err = "no match locally or in the Jsonnet library paths.";
+-            char *r = jsonnet_realloc(vm, nullptr, std::strlen(err) + 1);
+-            std::strcpy(r, err);
+-            return r;
++            *buf = from_string_nonull(vm, err, buflen);
++            return 1;  // failure
+         }
+         status = try_path(jpaths.back(), file, input, found_here, err_msg);
+         jpaths.pop_back();
+     }
+ 
+     if (status == IMPORT_STATUS_IO_ERROR) {
+-        *success = 0;
+-        return from_string(vm, err_msg);
+-    } else {
+-        assert(status == IMPORT_STATUS_OK);
+-        *success = 1;
+-        *found_here_cptr = from_string(vm, found_here);
+-        return from_string(vm, input);
++        *buf = from_string_nonull(vm, err_msg, buflen);
++        return 1;  // failure
+     }
++
++    assert(status == IMPORT_STATUS_OK);
++    *found_here_cptr = from_string(vm, found_here);
++    *buf = from_string_nonull(vm, input, buflen);
++    return 0;  // success
+ }
+ 
+ #define TRY try {
+diff --git a/core/parser.cpp b/core/parser.cpp
+index 325c55a8314e054b2dbd61d1645d6bd5ecc00066..1a4e8fffec7b302cd82e94803b392c8522354d66 100644
+--- a/core/parser.cpp
++++ b/core/parser.cpp
+@@ -584,6 +584,7 @@ class Parser {
+             case Token::IN:
+             case Token::IMPORT:
+             case Token::IMPORTSTR:
++            case Token::IMPORTBIN:
+             case Token::LOCAL:
+             case Token::PAREN_R:
+             case Token::SEMICOLON:
+@@ -860,6 +861,23 @@ class Parser {
+                 }
+             }
+ 
++            case Token::IMPORTBIN: {
++                pop();
++                AST *body = parse(MAX_PRECEDENCE);
++                if (body->type == AST_LITERAL_STRING) {
++                    auto *lit = static_cast<LiteralString *>(body);
++                    if (lit->tokenKind == LiteralString::BLOCK) {
++                        throw StaticError(lit->location,
++                                          "Cannot use text blocks in import statements.");
++                    }
++                    return alloc->make<Importbin>(span(begin, body), begin.fodder, lit);
++                } else {
++                    std::stringstream ss;
++                    ss << "computed imports are not allowed.";
++                    throw StaticError(body->location, ss.str());
++                }
++            }
++
+             case Token::LOCAL: {
+                 pop();
+                 Local::Binds binds;
+@@ -934,7 +952,7 @@ class Parser {
+                     op_precedence = APPLY_PRECEDENCE;
+                     break;
+ 
+-                default: 
++                default:
+                     // This happens when we reach EOF or the terminating token of an outer context.
+                     return lhs;
+             }
+diff --git a/core/parser_test.cpp b/core/parser_test.cpp
+index 97242dc3ac2ee0909d0c0cd95402659bdbfa5e9f..9de3736d5cf3a1a5b891d4ffe8508a3a7d01f136 100644
+--- a/core/parser_test.cpp
++++ b/core/parser_test.cpp
+@@ -118,6 +118,7 @@ TEST(Parser, TestTuple)
+ 
+     testParse("import 'foo.jsonnet'");
+     testParse("importstr 'foo.text'");
++    testParse("importbin 'foo.text'");
+ 
+     testParse("{a: b} + {c: d}");
+     testParse("{a: b}{c: d}");
+@@ -315,6 +316,9 @@ TEST(Parser, TestInvalidImport)
+     testParseError("importstr (a b)",
+                    R"_(test:1:14: expected token ")" but got (IDENTIFIER, "b"))_");
+     testParseError("importstr (a+b)", "test:1:11-16: computed imports are not allowed.");
++    testParseError("importbin (a b)",
++                   R"_(test:1:14: expected token ")" but got (IDENTIFIER, "b"))_");
++    testParseError("importbin (a+b)", "test:1:11-16: computed imports are not allowed.");
+ }
+ 
+ TEST(Parser, TestInvalidOperator)
+diff --git a/core/pass.cpp b/core/pass.cpp
+index 89c0ddc8b0085e12fc22e6d9edd35f6b9b6674d6..ec3ca6420379db636245016594d1f801fa86fc82 100644
+--- a/core/pass.cpp
++++ b/core/pass.cpp
+@@ -194,6 +194,11 @@ void CompilerPass::visit(Importstr *ast)
+     visit(ast->file);
+ }
+ 
++void CompilerPass::visit(Importbin *ast)
++{
++    visit(ast->file);
++}
++
+ void CompilerPass::visit(InSuper *ast)
+ {
+     expr(ast->element);
+@@ -307,6 +312,7 @@ void CompilerPass::visitExpr(AST *&ast_)
+         VISIT(ast_, AST_FUNCTION, Function);
+         VISIT(ast_, AST_IMPORT, Import);
+         VISIT(ast_, AST_IMPORTSTR, Importstr);
++        VISIT(ast_, AST_IMPORTBIN, Importbin);
+         VISIT(ast_, AST_INDEX, Index);
+         VISIT(ast_, AST_IN_SUPER, InSuper);
+         VISIT(ast_, AST_LITERAL_BOOLEAN, LiteralBoolean);
+@@ -367,6 +373,7 @@ void ClonePass::expr(AST *&ast_)
+         CLONE(ast_, AST_FUNCTION, Function);
+         CLONE(ast_, AST_IMPORT, Import);
+         CLONE(ast_, AST_IMPORTSTR, Importstr);
++        CLONE(ast_, AST_IMPORTBIN, Importbin);
+         CLONE(ast_, AST_INDEX, Index);
+         CLONE(ast_, AST_IN_SUPER, InSuper);
+         CLONE(ast_, AST_LITERAL_BOOLEAN, LiteralBoolean);
+diff --git a/core/pass.h b/core/pass.h
+index 230294e20d1b629ee40ae8592c103587fe4136cc..76237f5b29aaeee9b115ff2d18a3eee185232b68 100644
+--- a/core/pass.h
++++ b/core/pass.h
+@@ -69,6 +69,8 @@ class CompilerPass {
+ 
+     virtual void visit(Importstr *ast);
+ 
++    virtual void visit(Importbin *ast);
++
+     virtual void visit(InSuper *ast);
+ 
+     virtual void visit(Index *ast);
+diff --git a/core/static_analysis.cpp b/core/static_analysis.cpp
+index 3cd68cf3b93cba964a132e60fbfd6a3893044804..ddacc5b04891eb0f9f52b7408a1af75819efb105 100644
+--- a/core/static_analysis.cpp
++++ b/core/static_analysis.cpp
+@@ -110,6 +110,10 @@ static IdSet static_analysis(AST *ast_, bool in_object, const IdSet &vars)
+         assert(dynamic_cast<Importstr *>(ast_));
+         // Nothing to do.
+     } break;
++    case AST_IMPORTBIN: {
++        assert(dynamic_cast<Importbin *>(ast_));
++        // Nothing to do.
++    } break;
+     case AST_IN_SUPER: {
+         assert(dynamic_cast<const InSuper *>(ast_));
+         auto* ast = static_cast<const InSuper *>(ast_);
+diff --git a/core/vm.cpp b/core/vm.cpp
+index 461736300a793e42493f0d8b1585d266c4dde2d0..464170d0543dd47fd55f0bf1b73f3ad33a0b4b71 100644
+--- a/core/vm.cpp
++++ b/core/vm.cpp
+@@ -516,9 +516,10 @@ class Interpreter {
+     struct ImportCacheValue {
+         std::string foundHere;
+         std::string content;
++
+         /** Thunk to store cached result of execution.
+          *
+-         * Null if this file was only ever successfully imported with importstr.
++         * Null if this file was only ever successfully imported with importstr/importbin.
+          */
+         HeapThunk *thunk;
+     };
+@@ -770,7 +771,7 @@ class Interpreter {
+      */
+     HeapThunk *import(const LocationRange &loc, const LiteralString *file)
+     {
+-        ImportCacheValue *input = importString(loc, file);
++        ImportCacheValue *input = importData(loc, file);
+         if (input->thunk == nullptr) {
+             Tokens tokens = jsonnet_lex(input->foundHere, input->content.c_str());
+             AST *expr = jsonnet_parse(alloc, tokens);
+@@ -783,7 +784,7 @@ class Interpreter {
+         return input->thunk;
+     }
+ 
+-    /** Import a file as a string.
++    /** Import a file as a string or byte array.
+      *
+      * If the file has already been imported, then use that version.  This maintains
+      * referential transparency in the case of writes to disk during execution.
+@@ -792,7 +793,7 @@ class Interpreter {
+      * \param file Path to the filename.
+      * \param found_here If non-null, used to store the actual path of the file
+      */
+-    ImportCacheValue *importString(const LocationRange &loc, const LiteralString *file)
++    ImportCacheValue *importData(const LocationRange &loc, const LiteralString *file)
+     {
+         std::string dir = dir_name(loc.file);
+ 
+@@ -803,18 +804,20 @@ class Interpreter {
+         if (cached_value != nullptr)
+             return cached_value;
+ 
+-        int success = 0;
+         char *found_here_cptr;
+-        char *content = importCallback(importCallbackContext,
+-                                       dir.c_str(),
+-                                       encode_utf8(path).c_str(),
+-                                       &found_here_cptr,
+-                                       &success);
+-
+-        std::string input(content);
+-        ::free(content);
+-
+-        if (!success) {
++        char *buf = NULL;
++        size_t buflen = 0;
++        int result = importCallback(importCallbackContext,
++                                    dir.c_str(),
++                                    encode_utf8(path).c_str(),
++                                    &found_here_cptr,
++                                    &buf,
++                                    &buflen);
++
++        std::string input(buf, buflen);
++        ::free(buf);
++
++        if (result == 1) {  // failure
+             std::string epath = encode_utf8(jsonnet_string_escape(path, false));
+             std::string msg = "couldn't open import \"" + epath + "\": ";
+             msg += input;
+@@ -2066,10 +2069,23 @@ class Interpreter {
+ 
+             case AST_IMPORTSTR: {
+                 const auto &ast = *static_cast<const Importstr *>(ast_);
+-                const ImportCacheValue *value = importString(ast.location, ast.file);
++                const ImportCacheValue *value = importData(ast.location, ast.file);
+                 scratch = makeString(decode_utf8(value->content));
+             } break;
+ 
++            case AST_IMPORTBIN: {
++                const auto &ast = *static_cast<const Importbin *>(ast_);
++                const ImportCacheValue *value = importData(ast.location, ast.file);
++                scratch = makeArray({});
++                auto &elements = static_cast<HeapArray *>(scratch.v.h)->elements;
++                elements.reserve(value->content.size());
++                for (const auto c : value->content) {
++                    auto *th = makeHeap<HeapThunk>(idArrayElement, nullptr, 0, nullptr);
++                    elements.push_back(th);
++                    th->fill(makeNumber(uint8_t(c)));
++                }
++            } break;
++
+             case AST_IN_SUPER: {
+                 const auto &ast = *static_cast<const InSuper *>(ast_);
+                 stack.newFrame(FRAME_IN_SUPER_ELEMENT, ast_);
+diff --git a/doc/js/codemirror-mode-jsonnet.js b/doc/js/codemirror-mode-jsonnet.js
+index a3e87f54703e17828811daabd37f3062d390a844..b0b826bbe4ab7c36c6992edbe84d755233d47589 100644
+--- a/doc/js/codemirror-mode-jsonnet.js
++++ b/doc/js/codemirror-mode-jsonnet.js
+@@ -118,28 +118,28 @@
+         }
+ 
+         // Imports (including the strings after them).
+-        if (stream.match(/import(?:str)?\s*"/)) {
++        if (stream.match(/import(?:str|bin)?\s*"/)) {
+           state.importString = true;
+           state.stringSingle = false;
+           state.stringRaw = false;
+           return "meta";
+         }
+ 
+-        if (stream.match(/import(?:str)?\s*'/)) {
++        if (stream.match(/import(?:str|bin)?\s*'/)) {
+           state.importString = true;
+           state.stringSingle = true;
+           state.stringRaw = false;
+           return "meta";
+         }
+ 
+-        if (stream.match(/import(?:str)?\s*@"/)) {
++        if (stream.match(/import(?:str|bin)?\s*@"/)) {
+           state.importString = true;
+           state.stringSingle = false;
+           state.stringRaw = true;
+           return "meta";
+         }
+ 
+-        if (stream.match(/import(?:str)?\s*@'/)) {
++        if (stream.match(/import(?:str|bin)?\s*@'/)) {
+           state.importString = true;
+           state.stringSingle = true;
+           state.stringRaw = true;
+diff --git a/doc/learning/tutorial.html b/doc/learning/tutorial.html
+index 1a679a3c206cfbf075aea41e61fc0212aab31b60..6443cb1e2f197911b8941a7e3837e296c1cc66dd 100644
+--- a/doc/learning/tutorial.html
++++ b/doc/learning/tutorial.html
+@@ -363,6 +363,7 @@ <h2 id="imports">Imports</h2>
+         <li>Files designed for import by convention end with <tt>.libsonnet</tt></li>
+         <li>Raw JSON can be imported this way too.</li>
+         <li>The <code>importstr</code> construct is for verbatim UTF-8 text.</li>
++        <li>The <code>importbin</code> construct is for verbatim binary data.</li>
+       </ul>
+       <p>
+         Usually, imported Jsonnet content is stashed in a top-level local variable.  This
+diff --git a/doc/ref/bindings.html b/doc/ref/bindings.html
+index 7a595986a9ae9cde86a4b7604f9a6b1e08766584..48b5eb61ec828b792fb7462adc114d78cea8435b 100644
+--- a/doc/ref/bindings.html
++++ b/doc/ref/bindings.html
+@@ -26,7 +26,7 @@ <h1 id="bindings">Bindings</h1>
+     </div>
+     <div style="clear: both"></div>
+   </div>
+-</div>  
++</div>
+ 
+ 
+ <div class="hgroup">
+@@ -61,7 +61,7 @@ <h2 id="server_side">A Warning On Server-Side Evaluation</h2>
+     </div>
+     <div style="clear: both"></div>
+   </div>
+-</div>  
++</div>
+ 
+ 
+ <div class="hgroup">
+@@ -141,7 +141,7 @@ <h2 id="python_api">Python API</h2>
+       </ul>
+       <p>
+         The argument <tt>import_callback</tt> can be used to pass a callable, to trap the Jsonnet
+-        <code>import</code> and <code>importstr</code> constructs.  This allows, e.g., reading files
++        <code>import</code>, <code>importstr</code>, and <code>importbin</code> constructs.  This allows, e.g., reading files
+         out of archives or implementing library search paths.  The argument <tt>native_callback</tt>
+         is used to allow execution of arbitrary Python code via <code>std.native(...)</code>.  This
+         is useful so Jsonnet code can access pure functions in the Python ecosystem, such as
+diff --git a/doc/ref/language.html.md b/doc/ref/language.html.md
+index 2ff72d7f19bb7c6caf5c2d13f3db9c8d16d560a5..74a848c6ab934c5579710d21998c65e78452395d 100644
+--- a/doc/ref/language.html.md
++++ b/doc/ref/language.html.md
+@@ -536,7 +536,7 @@ The field separators `+:`, `+::`, `+:::` are relevant for nested objects (which
+ 
+ It is not an error to have `+:` without a matching field on the left hand side. In such cases the right hand side field is used directly. E.g. both `{ foo +: { bar: "baz" } }` and `{} + { foo +: { bar: "baz" } }` evaluate to `{ foo: { bar: "baz" } }`.
+ 
+-In all cases, these field separators are just syntax sugar and the same results can be achieved with `super`. More precisely `{ a +: b }` is equivalent to `{ a: if "a" in super then super.a + b else b }` (and similarly `+::` and `+:::`). 
++In all cases, these field separators are just syntax sugar and the same results can be achieved with `super`. More precisely `{ a +: b }` is equivalent to `{ a: if "a" in super then super.a + b else b }` (and similarly `+::` and `+:::`).
+ 
+ 
+ #### Object Equality
+@@ -604,7 +604,7 @@ It is possible to pass data from the environment, but only explicitly, by using
+ 
+ Before using any of the methods described below, it is worth considering if a fully self-contained setup is viable.
+ 
+-In this style, the configuration is a set of `.jsonnet` and `.libsonnet` files. Every output file corresponds to a `.jsonnet` file and all shared setup is in `.libsonnet` files. Any raw data can be placed in additional files and imported using `importstr`. Usually, all code and data is committed to a repository.
++In this style, the configuration is a set of `.jsonnet` and `.libsonnet` files. Every output file corresponds to a `.jsonnet` file and all shared setup is in `.libsonnet` files. Any raw data can be placed in additional files and imported using `importstr` or `importbin`. Usually, all code and data is committed to a repository.
+ Sometimes the generated configuration is also checked in, which makes it easy to spot unintended changes.
+ 
+ Sometimes it is not practical, though. For example if the produced configuration needs to contain secrets, which you do not want to commit alongside code, it is necessary to pass them from outside.
+diff --git a/doc/ref/spec.html b/doc/ref/spec.html
+index e66a4b1e29044a2a8d3b62ed431dda7294e3a512..526e01c8324f1fb6b194df0e0beaca925bbdcbcf 100644
+--- a/doc/ref/spec.html
++++ b/doc/ref/spec.html
+@@ -57,6 +57,7 @@
+     \newcommand{\ifnoelse}[2]{\texttt{if }#1\texttt{ then }#2}
+     \newcommand{\import}[1]{\texttt{import }#1}
+     \newcommand{\importstr}[1]{\texttt{importstr }#1}
++    \newcommand{\importbin}[1]{\texttt{importbin }#1}
+     \newcommand{\index}[2]{#1\texttt{[}#2\texttt{]}}
+     \newcommand{\local}[2]{\texttt{local }#1\texttt{ ; }#2}
+     \newcommand{\null}{\texttt{null}}
+@@ -134,7 +135,7 @@ <h2 id="lexing">Lexing</h2>
+             Some identifiers are reserved as keywords, thus are not in the set <i>id</i>:
+             <code>assert</code> <code>else</code> <code>error</code> <code>false</code>
+             <code>for</code> <code>function</code> <code>if</code> <code>import</code>
+-            <code>importstr</code> <code>in</code> <code>local</code> <code>null</code>
++            <code>importstr</code> <code>importbin</code> <code>in</code> <code>local</code> <code>null</code>
+             <code>tailstrict</code> <code>then</code> <code>self</code> <code>super</code>
+             <code>true</code>.
+           </p>
+@@ -490,6 +491,16 @@ <h2 id="abstract_syntax">Abstract Syntax</h2>
+           </td>
+         </tr>
+ 
++        <!-- importbin -->
++        <tr>
++          <td></td>
++          <td> | </td>
++          <td>
++            <code>importbin</code>
++            <i>string</i>
++          </td>
++        </tr>
++
+         <!-- error -->
+         <tr>
+           <td></td>
+@@ -789,7 +800,7 @@ <h2 id="associativity_precedence">Associativity and Operator Precedence</h2>
+ 
+       <p>
+         Everything is left associative.  In the case of <code>assert</code>, <code>error</code>,
+-        <code>function</code>, <code>if</code>, <code>import</code>, <code>importstr</code>, and
++        <code>function</code>, <code>if</code>, <code>import</code>, <code>importstr</code>, <code>importbin</code>, and
+         <code>local</code>, ambiguity is resolved by consuming as many tokens as possible on the
+         right hand side.  For example the parentheses are redundant in <code>local x = 1; (x +
+         x)</code>.  All remaining ambiguities are resolved according to the following decreasing
+@@ -892,12 +903,12 @@ <h3 id="core_syntax">Core Syntax</h3>
+         notation to make the presentation more clear.
+       </p>
+       <p>
+-        Also removed in the core language are <code>import</code> and <code>importstr</code>.  The
++        Also removed in the core language are <code>import</code>, <code>importstr</code>, and <code>importbin</code>.  The
+         semantics of these constructs is that they are replaced with either the contents of the
+         file, or an error construct if importing failed (e.g. due to I/O errors).  In the first
+         case, the file is parsed, desugared, and subject to static checking before it can be
+-        substituted.  In the latter case, the file is substituted in the form of a string, so it
+-        merely needs to contain valid UTF-8.
++        substituted.  In the case of <code>importstr</code>, the file is substituted in the form of a string, so it
++        merely needs to contain valid UTF-8.  For <code>importbin</code>, the file is substituted as an array of integer numbers between 0 and 255 inclusive.
+       </p>
+       <p>
+         A given Jsonnet file can be recursively imported via <code>import</code>. Thus, the
+@@ -1701,6 +1712,14 @@ <h3 id="static_checking">Static Checking</h3>
+             }
+           \]
+         </div>
++        <div class="sequent-rule">
++          \[
++            \rule{chk-importbin} {
++            } {
++              Γ ⊢ \importbin{s}
++            }
++          \]
++        </div>
+         <div class="sequent-rule">
+           \[
+             \rule{chk-error} {
+diff --git a/include/libjsonnet.h b/include/libjsonnet.h
+index 94746b67b8d11135a8ab03e2e9e5ed11d1281d94..0f473c44759e2d2deb16000f4d8c10b9454c1284 100644
+--- a/include/libjsonnet.h
++++ b/include/libjsonnet.h
+@@ -69,10 +69,12 @@ void jsonnet_string_output(struct JsonnetVm *vm, int v);
+  *     process's CWD.  This is necessary so that imports from the content of the imported file can
+  *     be resolved correctly.  Allocate memory with jsonnet_realloc.  Only use when *success = 1.
+  * \param success Set this byref param to 1 to indicate success and 0 for failure.
+- * \returns The content of the imported file, or an error message.
++ * \param buf Set this byref param to the content of the imported file, or an error message.  Allocate memory with jsonnet_realloc.  Do not include a null terminator byte.
++ * \param buflen Set this byref param to the length of the data returned in buf.
++ * \returns 0 to indicate success and 1 for failure.  On success, the content is in *buf.  On failure, an error message is in *buf.
+  */
+-typedef char *JsonnetImportCallback(void *ctx, const char *base, const char *rel, char **found_here,
+-                                    int *success);
++typedef int JsonnetImportCallback(void *ctx, const char *base, const char *rel,
++                                  char **found_here, char **buf, size_t *buflen);
+ 
+ /** An opaque type which can only be utilized via the jsonnet_json_* family of functions.
+  */
+diff --git a/python/_jsonnet.c b/python/_jsonnet.c
+index 32e1aaa6d8d4d32384341dbdd714dda026041a3a..37c2e72087c3c112a57e21309ab134bdec27080b 100644
+--- a/python/_jsonnet.c
++++ b/python/_jsonnet.c
+@@ -23,8 +23,17 @@ limitations under the License.
+ 
+ static char *jsonnet_str(struct JsonnetVm *vm, const char *str)
+ {
+-    char *out = jsonnet_realloc(vm, NULL, strlen(str) + 1);
+-    memcpy(out, str, strlen(str) + 1);
++    size_t size = strlen(str) + 1;
++    char *out = jsonnet_realloc(vm, NULL, size);
++    memcpy(out, str, size);
++    return out;
++}
++
++static char *jsonnet_str_nonull(struct JsonnetVm *vm, const char *str, size_t *buflen)
++{
++    *buflen = strlen(str);
++    char *out = jsonnet_realloc(vm, NULL, *buflen);
++    memcpy(out, str, *buflen);
+     return out;
+ }
+ 
+@@ -209,12 +218,12 @@ struct ImportCtx {
+     PyObject *callback;
+ };
+ 
+-static char *cpython_import_callback(void *ctx_, const char *base, const char *rel,
+-                                     char **found_here, int *success)
++static int cpython_import_callback(void *ctx_, const char *base, const char *rel,
++                                   char **found_here, char **buf, size_t *buflen)
+ {
+     const struct ImportCtx *ctx = ctx_;
+     PyObject *arglist, *result;
+-    char *out;
++    int success;
+ 
+     PyEval_RestoreThread(*ctx->py_thread);
+     arglist = Py_BuildValue("(s, s)", base, rel);
+@@ -223,47 +232,50 @@ static char *cpython_import_callback(void *ctx_, const char *base, const char *r
+ 
+     if (result == NULL) {
+         // Get string from exception
+-        char *out = jsonnet_str(ctx->vm, exc_to_str());
+-        *success = 0;
++        *buf = jsonnet_str_nonull(ctx->vm, exc_to_str(), buflen);
+         PyErr_Clear();
+         *ctx->py_thread = PyEval_SaveThread();
+-        return out;
++        return 1; // failure
+     }
+ 
+     if (!PyTuple_Check(result)) {
+-        out = jsonnet_str(ctx->vm, "import_callback did not return a tuple");
+-        *success = 0;
++        *buf = jsonnet_str_nonull(ctx->vm, "import_callback did not return a tuple", buflen);
++        success = 0;
+     } else if (PyTuple_Size(result) != 2) {
+-        out = jsonnet_str(ctx->vm, "import_callback did not return a tuple (size 2)");
+-        *success = 0;
++        *buf = jsonnet_str_nonull(ctx->vm, "import_callback did not return a tuple (size 2)", buflen);
++        success = 0;
+     } else {
+         PyObject *file_name = PyTuple_GetItem(result, 0);
+         PyObject *file_content = PyTuple_GetItem(result, 1);
+ #if PY_MAJOR_VERSION >= 3
+-        if (!PyUnicode_Check(file_name) || !PyUnicode_Check(file_content)) {
++        if (!PyUnicode_Check(file_name) || !PyBytes_Check(file_content)) {
+ #else
+         if (!PyString_Check(file_name) || !PyString_Check(file_content)) {
+ #endif
+-            out = jsonnet_str(ctx->vm, "import_callback did not return a pair of strings");
+-            *success = 0;
++            *buf = jsonnet_str_nonull(ctx->vm, "import_callback did not return (string, bytes)", buflen);
++            success = 0;
+         } else {
++            const char *content_buf;
++            const ssize_t content_len;
+ #if PY_MAJOR_VERSION >= 3
+             const char *found_here_cstr = PyUnicode_AsUTF8(file_name);
+-            const char *content_cstr = PyUnicode_AsUTF8(file_content);
++            PyBytes_AsStringAndSize(file_content, &content_buf, &content_len);
+ #else
+             const char *found_here_cstr = PyString_AsString(file_name);
+-            const char *content_cstr = PyString_AsString(file_content);
++            PyString_AsStringAndSize(file_content, &content_buf, &content_len);
+ #endif
+             *found_here = jsonnet_str(ctx->vm, found_here_cstr);
+-            out = jsonnet_str(ctx->vm, content_cstr);
+-            *success = 1;
++            *buflen = content_len - 1; // Python always adds a trailing null
++            *buf = jsonnet_realloc(ctx->vm, NULL, *buflen);
++            memcpy(*buf, content_buf, *buflen);
++            success = 1;
+         }
+     }
+ 
+     Py_DECREF(result);
+     *ctx->py_thread = PyEval_SaveThread();
+ 
+-    return out;
++    return success ? 0 : 1;
+ }
+ 
+ static PyObject *handle_result(struct JsonnetVm *vm, char *out, int error)
+diff --git a/test_cmd/jpath10.golden.stdout b/test_cmd/jpath10.golden.stdout
+new file mode 100644
+index 000000000..50f5f1cca
+--- /dev/null
++++ b/test_cmd/jpath10.golden.stdout
+@@ -0,0 +1,7 @@
++[
++   108,
++   105,
++   98,
++   50,
++   10
++]
+diff --git a/test_cmd/jpath9.golden.stdout b/test_cmd/jpath9.golden.stdout
+new file mode 100644
+index 000000000..3d2a8e80d
+--- /dev/null
++++ b/test_cmd/jpath9.golden.stdout
+@@ -0,0 +1,7 @@
++[
++   108,
++   105,
++   98,
++   49,
++   10
++]
+diff --git a/test_cmd/jsonnet_path1.golden.stdout b/test_cmd/jsonnet_path1.golden.stdout
+index 9b27c4a942714b5866ac4dcbd2ae097dff468cf5..f2a42afd25e114fb6f478ff47aea346f2446f85b 100644
+--- a/test_cmd/jsonnet_path1.golden.stdout
++++ b/test_cmd/jsonnet_path1.golden.stdout
+@@ -1 +1,10 @@
+-"lib1\n"
++[
++   "lib1\n",
++   [
++      108,
++      105,
++      98,
++      49,
++      10
++   ]
++]
+diff --git a/test_cmd/jsonnet_path2.golden.stdout b/test_cmd/jsonnet_path2.golden.stdout
+index a18a460983fdfba941d6078a13ca7c464cc0e3ff..dcaad6eca1e98e971342082e490398c5f9df2629 100644
+--- a/test_cmd/jsonnet_path2.golden.stdout
++++ b/test_cmd/jsonnet_path2.golden.stdout
+@@ -1 +1,10 @@
+-"lib2\n"
++[
++   "lib2\n",
++   [
++      108,
++      105,
++      98,
++      50,
++      10
++   ]
++]
+diff --git a/test_cmd/run_cmd_tests.sh b/test_cmd/run_cmd_tests.sh
+index 791f581ab7eb60807d730875447ba039db2ba8aa..4aa7df53c759b1091bbc441da65f964deb073a3c 100755
+--- a/test_cmd/run_cmd_tests.sh
++++ b/test_cmd/run_cmd_tests.sh
+@@ -60,6 +60,8 @@ do_test "jpath5" 0 -J "lib2" -J "lib1" -e 'import "lib2_test.jsonnet"'
+ do_test "jpath6" 0 -J "lib2" -J "lib1" -e 'importstr "shared.txt"'
+ do_test "jpath7" 0 -J "lib1" -J "lib2" -e 'importstr "shared.txt"'
+ do_test "jpath8" 1 -J "" -e 'true'
++do_test "jpath9" 0 -J "lib2" -J "lib1" -e 'importbin "shared.txt"'
++do_test "jpath10" 0 -J "lib1" -J "lib2" -e 'importbin "shared.txt"'
+ do_test "ext1" 0 --ext-str x=1 -e 'std.extVar("x")'
+ do_test "ext2" 0 -V x=1 -e 'std.extVar("x")'
+ do_test "ext3" 1 -V y=1 -e 'std.extVar("x")'
+@@ -105,9 +107,9 @@ do_test "string1" 0 -S -e '"A long\nparagraph."'
+ do_test "string2" 1 -S -e 'null'
+ 
+ export JSONNET_PATH=lib1:lib2
+-do_test "jsonnet_path1" 0 -e 'importstr "shared.txt"'
++do_test "jsonnet_path1" 0 -e '[importstr "shared.txt", importbin "shared.txt"]'
+ export JSONNET_PATH=lib2:lib1
+-do_test "jsonnet_path2" 0 -e 'importstr "shared.txt"'
++do_test "jsonnet_path2" 0 -e '[importstr "shared.txt", importbin "shared.txt"]'
+ 
+ if [ -z "$DISABLE_FMT_TESTS" ]; then
+ 
+diff --git a/test_suite/import.jsonnet b/test_suite/import.jsonnet
+index 0467a131b0ccf0128a437c25c3f7cc8bb8569ef7..2a07738456d9c9a873b156879575642bc873a4be 100644
+--- a/test_suite/import.jsonnet
++++ b/test_suite/import.jsonnet
+@@ -31,6 +31,9 @@ std.assertEqual(local A = 7, lib = import 'lib/A_20.libsonnet'; lib, 20) &&
+ std.assertEqual(importstr 'lib/some_file.txt', 'Hello World!\n') &&
+ std.assertEqual(importstr 'lib/some_file.txt', 'Hello World!\n') &&
+ 
++std.assertEqual(importbin 'lib/nonutf8.bin', [255, 0, 254]) &&
++std.assertEqual(importbin 'lib/nonutf8.bin', [255, 0, 254]) &&
++
+ std.assertEqual(import 'lib/rel_path.libsonnet', 'rel_path') &&
+ std.assertEqual(import 'lib/rel_path4.libsonnet', 'rel_path') &&
+ 
+diff --git a/test_suite/lib/nonutf8.bin b/test_suite/lib/nonutf8.bin
+new file mode 100644
+index 000000000..90db00e1d
+Binary files /dev/null and b/test_suite/lib/nonutf8.bin differ

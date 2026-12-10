@@ -1,0 +1,17 @@
+# Summary
+
+- [Introduction](introduction.md)
+- [Getting started](getting-started.md)
+- [Architecture](architecture.md)
+- [Corpus management](corpora.md)
+- [Structured protobuf fuzzers](proto/overview.md)
+  - [Scenarios and corpora](proto/scenarios.md)
+  - [Target profiles](proto/target-profiles.md)
+  - [Extending the structured harness](proto/extending.md)
+  - [C++ reference](proto/cpp-reference.md)
+- [Python tools](tooling.md)
+- [Coverage](coverage.md)
+- [Reproducing findings](reproducing.md)
+- [Benchmarking](benchmarking.md)
+- [Profiling](profiling.md)
+- [Development](development.md)

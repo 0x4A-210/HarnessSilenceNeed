@@ -1,0 +1,117 @@
+diff --git a/gpsd/libgpsd_core.c b/gpsd/libgpsd_core.c
+--- a/gpsd/libgpsd_core.c
++++ b/gpsd/libgpsd_core.c
+@@ -440,8 +440,7 @@ static void ppsthread_log(volatile struct pps_thread_t *pps_thread,
+ void gpsd_clear(struct gps_device_t *session)
+ {
+     (void)clock_gettime(CLOCK_REALTIME, &session->gpsdata.online);
+-    lexer_init(&session->lexer);
+-    session->lexer.errout = session->context->errout;
++    lexer_init(&session->lexer, &session->context->errout);
+     // session->gpsdata.online = 0;
+     gps_clear_att(&session->gpsdata.attitude);
+     gps_clear_dop(&session->gpsdata.dop);
+
+diff --git a/gpsd/net_ntrip.c b/gpsd/net_ntrip.c
+--- a/gpsd/net_ntrip.c
++++ b/gpsd/net_ntrip.c
+@@ -675,7 +675,7 @@ static int ntrip_stream_get_parse(struct gps_device_t *device)
+ 
+     GPSD_LOG(LOG_PROG, errout,
+              "NTRIP: ntrip_stream_get_parse(fd %d)\n", dsock);
+-    lexer_init(lexer);
++    lexer_init(lexer, &device->context->errout);
+     /* We expect the header comes in as one TCP packet.
+      * dsock is still blocking, so get exactly 1024 bytes */
+     while (-1 == (read_ret = read(dsock, ibuf, 1024))) {
+
+diff --git a/gpsd/packet.c b/gpsd/packet.c
+--- a/gpsd/packet.c
++++ b/gpsd/packet.c
+@@ -2020,7 +2020,7 @@ static void packet_unstash(struct gps_lexer_t *lexer)
+ // entry points begin here
+ 
+ // reset lexer structure
+-void lexer_init(struct gps_lexer_t *lexer)
++void lexer_init(struct gps_lexer_t *lexer, struct gpsd_errout_t *errout)
+ {
+     memset(lexer, 0, sizeof(struct gps_lexer_t));
+     /* lel memset() do all the zeros
+@@ -2034,7 +2034,7 @@ void lexer_init(struct gps_lexer_t *lexer)
+     // set start_time to help out autobaud.
+     (void)clock_gettime(CLOCK_REALTIME, &lexer->start_time);
+     packet_reset(lexer);
+-    errout_reset(&lexer->errout);
++    lexer->errout = *errout;    // srtucture copy
+ }
+ 
+ // grab one packet from inbufptr
+@@ -2904,7 +2904,6 @@ ssize_t packet_get1(struct gps_device_t *session)
+     int fd = session->gpsdata.gps_fd;
+     struct gps_lexer_t *lexer = &session->lexer;
+ 
+-    lexer->errout.label = "gpsd";   // dunno why have to do this...
+     errno = 0;
+     /* O_NONBLOCK set, so this should not block.
+      * Best not to block on an unresponsive GNSS receiver */
+
+diff --git a/include/gpsd.h b/include/gpsd.h
+--- a/include/gpsd.h
++++ b/include/gpsd.h
+@@ -108,6 +108,7 @@ extern "C" {
+  * 3.26
+  *      add chunked to gps_lexer_t, for NTRIP 1.1 chunking.
+  *      add packet_get1(), deprecate packet_get()
++ *      change lexer_init() prototype
+  */
+ 
+ #define JSON_DATE_MAX   24      // ISO8601 timestamp with 2 decimal places
+@@ -298,7 +299,7 @@ struct gps_lexer_t {
+     bool chunked;        // true if NTRIP/1.1 and the HTTP stream is chunked.
+ };
+ 
+-extern void lexer_init(struct gps_lexer_t *);
++extern void lexer_init(struct gps_lexer_t *, struct gpsd_errout_t *);
+ extern void packet_reset(struct gps_lexer_t *);
+ extern void packet_pushback(struct gps_lexer_t *);
+ extern void packet_parse(struct gps_lexer_t *);
+
+diff --git a/tests/test_packet.c b/tests/test_packet.c
+--- a/tests/test_packet.c
++++ b/tests/test_packet.c
+@@ -275,10 +275,12 @@ static struct map runontests[] = {
+ static int packet_test(struct map *mp)
+ {
+     struct gps_lexer_t lexer;
++    struct gpsd_errout_t errout;
+     int failure = 0;
+ 
+-    lexer_init(&lexer);
+-    lexer.errout.debug = verbose;
++    errout_reset(&errout);
++    errout.debug = verbose;
++    lexer_init(&lexer, &errout);
+     memcpy(lexer.inbufptr = lexer.inbuffer, mp->test, mp->testlen);
+     lexer.inbuflen = mp->testlen;
+     packet_parse(&lexer);
+@@ -301,6 +303,7 @@ static int packet_test(struct map *mp)
+ static void runon_test(struct map *mp)
+ {
+     struct gps_lexer_t lexer;
++    struct gpsd_errout_t errout;
+     int nullfd = open("/dev/null", O_RDONLY);
+     ssize_t st;
+ 
+@@ -309,8 +312,9 @@ static void runon_test(struct map *mp)
+                       errno);
+         exit(EXIT_FAILURE);
+     }
+-    lexer_init(&lexer);
+-    lexer.errout.debug = verbose;
++    errout_reset(&errout);
++    errout.debug = verbose;
++    lexer_init(&lexer, &errout);
+     memcpy(lexer.inbufptr = lexer.inbuffer, mp->test, mp->testlen);
+     lexer.inbuflen = mp->testlen;
+     (void)fputs((char *)mp->test, stdout);
+

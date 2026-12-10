@@ -1,0 +1,123 @@
+name: ACR
+
+'on':
+  push:
+    branches:
+      - master
+
+  schedule:
+    - cron: '37 6 * * *'  # Daily at 06:37 UTC.
+
+  # Triggerable from PRs, but permission must be requested.
+  workflow_dispatch: {}
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions: {}
+
+jobs:
+  acr:
+    name: 'Build ${{ matrix.sanitizer }}/${{ matrix.engine }}'
+    runs-on: ubuntu-26.04
+    environment: ${{ github.ref == 'refs/heads/master' && 'acrmaster' || 'acrpr' }}
+    permissions:
+      contents: read
+      id-token: write  # Required for OIDC authentication to Azure.
+    strategy:
+      fail-fast: false
+      matrix:
+        sanitizer: [address, undefined]
+        engine: [libfuzzer, honggfuzz]
+    steps:
+      # Repro image staging and cache trimming can copy large build outputs.
+      - name: Use disk-backed temporary files
+        run: echo "TMPDIR=$RUNNER_TEMP" >> "$GITHUB_ENV"
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          repository: google/oss-fuzz
+          path: .oss-fuzz
+
+      - name: Set image names
+        id: image
+        env:
+          ACR_LOCATION: ${{ secrets.ACR_LOCATION }}
+          SANITIZER: ${{ matrix.sanitizer }}
+          ENGINE: ${{ matrix.engine }}
+        run: |
+          REPO="${ACR_LOCATION}/${SANITIZER}-${ENGINE}"
+          echo "dated=${REPO}:$(date -u +%Y%m%d)" >> "$GITHUB_OUTPUT"
+          echo "latest=${REPO}:latest" >> "$GITHUB_OUTPUT"
+
+      - name: Restore build cache
+        id: build-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: build
+          key: acr-build-${{ matrix.sanitizer }}-${{ matrix.engine }}-${{ hashFiles('CMakeLists.txt', 'cmake/*.cmake', 'pyproject.toml', 'uv.lock', 'src/curl_fuzzer_tools/check_python_protobuf.py', 'scripts/compile_target.sh', 'scripts/ossfuzzdeps.sh', 'scripts/trim_cache.sh', 'ossfuzz.sh') }}
+          restore-keys: |
+            acr-build-${{ matrix.sanitizer }}-${{ matrix.engine }}-
+
+      - name: Azure login
+        uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
+        with:
+          client-id: ${{ secrets.ACR_CLIENT_ID }}
+          tenant-id: ${{ secrets.ACR_TENANT_ID }}
+          subscription-id: ${{ secrets.ACR_SUBSCRIPTION_ID }}
+
+      - name: ACR login
+        run: az acr login --name "${ACR_LOCATION%.azurecr.io}"
+        env:
+          ACR_LOCATION: ${{ secrets.ACR_LOCATION }}
+
+      - name: Build repro image
+        env:
+          SANITIZER: ${{ matrix.sanitizer }}
+          ENGINE: ${{ matrix.engine }}
+          IMAGE: ${{ steps.image.outputs.dated }}
+          IMAGE_LATEST: ${{ steps.image.outputs.latest }}
+        run: |
+          python3 scripts/build_repro_image.py \
+            --sanitizer "${SANITIZER}" \
+            --engine "${ENGINE}" \
+            --source-path . \
+            --oss-fuzz-dir .oss-fuzz \
+            --tag "${IMAGE}"
+          docker tag "${IMAGE}" "${IMAGE_LATEST}"
+
+      - name: Trim build cache
+        if: steps.build-cache.outputs.cache-hit != 'true' && github.ref == 'refs/heads/master'
+        # Set TMPDIR after sudo; the loader removes it before sudo starts.
+        run: sudo env TMPDIR="$RUNNER_TEMP" scripts/trim_cache.sh build
+
+      - name: Save build cache
+        if: steps.build-cache.outputs.cache-hit != 'true' && github.ref == 'refs/heads/master'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: build
+          key: acr-build-${{ matrix.sanitizer }}-${{ matrix.engine }}-${{ hashFiles('CMakeLists.txt', 'cmake/*.cmake', 'pyproject.toml', 'uv.lock', 'src/curl_fuzzer_tools/check_python_protobuf.py', 'scripts/compile_target.sh', 'scripts/ossfuzzdeps.sh', 'scripts/trim_cache.sh', 'ossfuzz.sh') }}
+
+      - name: Test image
+        env:
+          IMAGE: ${{ steps.image.outputs.dated }}
+        run: |
+          docker run --rm "${IMAGE}" gdb --version
+          docker run --rm "${IMAGE}" ls /out/curl_fuzzer_proto
+          docker run --rm "${IMAGE}" protoc --version
+          docker run --rm "${IMAGE}" test -s /out/schema/curl_fuzzer.proto
+          docker run --rm -i "${IMAGE}" decode-scenario < /dev/null
+
+      - name: Push image
+        env:
+          IMAGE: ${{ steps.image.outputs.dated }}
+          IMAGE_LATEST: ${{ steps.image.outputs.latest }}
+        run: |
+          docker push "${IMAGE}"
+          docker push "${IMAGE_LATEST}"

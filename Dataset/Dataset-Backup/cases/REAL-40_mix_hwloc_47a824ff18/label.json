@@ -1,0 +1,138 @@
+{
+ "schema": "3.0",
+ "id": "REAL-40",
+ "label": "positive",
+ "need_visibility": "explicit",
+ "degradation_type": "mix",
+ "mix_components": [
+  "api",
+  "configuration"
+ ],
+ "introduced_by_this_change": true,
+ "discovery_route": "mined",
+ "gt_source": "oss_fuzz_fix",
+ "change_origin": "real",
+ "canonical_repo": "https://github.com/open-mpi/hwloc",
+ "event_key": {
+  "harness": "projects/hwloc/hwloc_fuzzer.c",
+  "gap_signature": "sha256:4e69afa7d44ae359f3fba3edee77d635016e49d273deb584b9336a6a099abd58",
+  "harness_introduced_at": "3a7fc24ec1c9eccc150373382ab55fd6fc4fcf5b"
+ },
+ "uniqueness": {
+  "patch_id": "4269eb2a3f122b9ddfbb45f3ca7bda499dc5e5a9"
+ },
+ "gap": {
+  "lines": [
+   "projects/hwloc/hwloc_fuzzer.c:12",
+   "projects/hwloc/hwloc_fuzzer.c:42-46",
+   "projects/hwloc/build.sh:27"
+  ],
+  "blockers": [
+   {
+    "kind": "api_netloc_header_and_symbols_removed",
+    "detail": "M=927fe55896（2023-05-24，\"netloc: remove\"）从上游彻底移除了实验性 netloc 子库，整文件删除了 include/private/netloc.h、include/netloc.h 以及 netloc/ 目录下的 netloc_topology_t、netloc_topology_construct()、netloc_topology_destruct() 实现。H^1 的 hwloc_fuzzer.c 第 12 行 `#include \"private/netloc.h\"` 在编译期直接报 `fatal error: private/netloc.h: No such file or directory`；即使删掉该 include，第 42-46 行对 `netloc_topology_t` / `netloc_topology_construct` / `netloc_topology_destruct` 的调用也会因类型与函数声明全部消失而编译失败。H 在 hwloc_fuzzer.c 中移除了该头文件与 netloc 拓扑 fuzz 段落，保留 hwloc base64 逻辑。"
+   },
+   {
+    "kind": "configuration_libnetloc_static_archive_removed",
+    "detail": "同一笔 M 同时从顶层 Makefile.am 的 SUBDIRS 与 configure.ac 的 NETLOC_SETUP_CORE / NETLOC_DO_AM_CONDITIONALS 中删除了 netloc 子目录构建，因此 `make LDFLAGS=-all-static` 不再产出 `./netloc/.libs/libnetloc.a`。H^1 的 build.sh 第 27 行在 `$CXX` 链接命令里硬编码了 `-Wl,--start-group ./hwloc/.libs/libhwloc.a ./netloc/.libs/libnetloc.a ./utils/hwloc/.libs/libutils_common.a -Wl,--end-group`。即便只修掉 hwloc_fuzzer.c 的 API 报错使 `.o` 编译通过，build.sh 仍会在链接期因找不到 `./netloc/.libs/libnetloc.a` 硬失败；H 必须同步修改 build.sh 将 `./netloc/.libs/libnetloc.a` 从链接参数中移除。"
+   }
+  ]
+ },
+ "evidence": [
+  "projects/hwloc 于 2023-05-10 接入 OSS-Fuzz（3a7fc24ec1，#10281），自接入起至 H^1（891b98fb4f，2025-08-11）期间 projects/hwloc 目录 0 次提交（git diff 逐字节为空）。",
+  "上游库 M=927fe55896（2023-05-24，\"netloc: remove\"，经 PR #590 于 2023-06-08 合入 master）修改 68 个文件（+15/-10769）：既删除了 include/private/netloc.h、include/netloc.h 与 netloc/*.c，也从 Makefile.am（`SUBDIRS += netloc`）和 configure.ac（`NETLOC_SETUP_CORE`）移除了 netloc 构建目标。",
+  "在父提交 M^1=a6763631dc（2023-05-03）上，include/private/netloc.h 与 netloc/Makefile.am（产出 libnetloc.la -> ./netloc/.libs/libnetloc.a）均完整存在，接入当天的 hwloc_fuzzer.c 与 build.sh 与之完全匹配。",
+  "H=47a824ff18（2025-08-12，\"hwloc: fix build (#13809)\"）在同一提交内同时修复两处独立阻塞：① hwloc_fuzzer.c 删除 `#include \"private/netloc.h\"` 及 `netloc_topology_construct`/`netloc_topology_destruct` 调用段；② build.sh 从 `$CXX` 链接行中删去已不存在的 `./netloc/.libs/libnetloc.a`。",
+  "核查 H 中其余两处顺手改动（Dockerfile 加 `--recurse-submodules`、build.sh 加 `-I$SRC/hwloc/private`）：在 hwloc 仓库全历史中 `.gitmodules` 从未存在，`hwloc/private` 目录也从未存在（私有头文件始终在 `include/private/private.h`，由原有的 `-I$SRC/hwloc/include` 命中），确认这两处是无副作用的顺带改动，不构成第三类或其余提交引入的阻塞。",
+  "本机四象限编译+链接探针（verification/probe.log）：[A] h(H^1)×lib(M^1) 编译 rc=0、链接 rc=0、运行 rc=0；[B1] h(H^1)×lib(M) 编译期 rc=1（`private/netloc.h: No such file or directory`，去头后仍报 `unknown type name 'netloc_topology_t'`）；[B2] 仅修 hwloc_fuzzer.c 但保留旧 build.sh×lib(M) 编译 rc=0、链接期 rc=1（`cannot find ./netloc/.libs/libnetloc.a`）；[C] h(H)×lib(M) 编译、链接、运行全部回到 rc=0。"
+ ],
+ "rationale": {
+  "zh": "单一上游提交 M=927fe55896（移除 netloc 子系统）同时在代码 API 层和构建产物布局层打断了 OSS-Fuzz harness，属于典型的 explicit / introduced / mix（[api, configuration]）。\n\n(1) api 阻塞：hwloc_fuzzer.c 直接包含 `private/netloc.h` 并调用 `netloc_topology_construct` / `netloc_topology_destruct`。M 将 netloc 的全部头文件与符号定义整目录移除，导致编译期立即报错。\n\n(2) configuration 阻塞：build.sh 没有通过 pkg-config 或 libtool 间接解析依赖，而是在链接命令里显式写死了静态库路径 `./netloc/.libs/libnetloc.a`。M 从 Makefile.am 的 SUBDIRS 与 configure.ac 中移除了 netloc 子目录，构建树中不再生成该 `.a` 文件。本机探针 [B2] 证实：如果只做 api 修复（改 hwloc_fuzzer.c），目标文件可以编出，但链接阶段依然因找不到 `./netloc/.libs/libnetloc.a` 而硬失败；必须同时按 H 修改 build.sh 才能走通构建。\n\n为什么是 introduced：projects/hwloc 于 2023-05-10 接入 OSS-Fuzz，在 M^1（2023-05-03）上头文件、符号与 `libnetloc.a` 构建目标全部就位（探针 [A] 编译+链接+运行全绿）；两项阻塞均由 2023-05-24 的单一提交 M 一次性引入，不涉及多笔不同库提交的拼盘。",
+  "en": "Single upstream commit M=927fe55896 ('netloc: remove') simultaneously broke both the C API contract and the build-artifact link line of projects/hwloc, placing this case in explicit / introduced / mix (mix_components = ['api', 'configuration']). (1) api: M deleted include/private/netloc.h and netloc_topology_{t,construct,destruct}, breaking hwloc_fuzzer.c at compile time. (2) configuration: M also removed the netloc subdirectory from Makefile.am SUBDIRS and configure.ac, so ./netloc/.libs/libnetloc.a is no longer produced; even after applying H's hwloc_fuzzer.c API fix alone (probe [B2]), build.sh still fails at link time because ./netloc/.libs/libnetloc.a is hardcoded on the $CXX link line. Both blockers were introduced together by M after hwloc's initial OSS-Fuzz integration (3a7fc24ec1, 2023-05-10), and both are cleared together by H=47a824ff18."
+ },
+ "verification": {
+  "strict_git": {
+   "M": "927fe558960207a8e5fae47ea556497c914e4e8f",
+   "M_parent": "a6763631dca5973eb5ea5fc8b17ad4127cb48dcf",
+   "M_on_mainline": true,
+   "M_date": "2023-05-24",
+   "M_subject": "netloc: remove",
+   "harness_exists_at": [
+    "M^1",
+    "M",
+    "H^1",
+    "H"
+   ],
+   "H": "47a824ff18e4a8b0da2839e8eab189efccf7be2f",
+   "H_parent": "891b98fb4fd95de93805e02f03f0307dc39341b3",
+   "H_date": "2025-08-12",
+   "H_subject": "hwloc: fix build (#13809)",
+   "H_symbols_in_diff": [
+    "private/netloc.h",
+    "netloc_topology_t",
+    "netloc_topology_construct",
+    "netloc_topology_destruct",
+    "./netloc/.libs/libnetloc.a"
+   ]
+  },
+  "compile_matrix": {
+   "h(M^1) x lib(M^1)": {
+    "status": "ok",
+    "mode": "M^1 保留 private/netloc.h 与 netloc SUBDIR（产出 ./netloc/.libs/libnetloc.a），旧 hwloc_fuzzer.c + 旧 build.sh 链接行编译、链接、运行均通过",
+    "errors": []
+   },
+   "h(M^1) x lib(M)": {
+    "status": "compile_error",
+    "mode": "阶段 1（api）编译失败；单修 api 保留旧 build.sh 后进入阶段 2（configuration）链接失败",
+    "errors": [
+     "hwloc_fuzzer_H_parent.c:14:10: fatal error: private/netloc.h: No such file or directory",
+     "hwloc_fuzzer_noinc.c:44:3: error: unknown type name 'netloc_topology_t'; did you mean 'hwloc_topology_t'?",
+     "gcc.exe: error: ./netloc/.libs/libnetloc.a: No such file or directory"
+    ]
+   },
+   "h(H) x lib(M)": {
+    "status": "ok",
+    "mode": "同时应用 hwloc_fuzzer.c（移除 netloc API 调用）与 build.sh（移除 libnetloc.a 链接项）后编译、链接、运行均通过",
+    "errors": []
+   }
+  },
+  "explicit_signal": "构建期双重硬失败：先触发编译器 `fatal error: private/netloc.h: No such file or directory`，仅修复 C 源码后链接器继续报 `cannot find ./netloc/.libs/libnetloc.a: No such file or directory`。",
+  "silent_signal": null,
+  "verdict": "PASS",
+  "evidence_level": "B",
+  "checks": [
+   {
+    "check": "harness 在 M 之前已存在于 OSS-Fuzz 且至 H^1 逐字节未变",
+    "pass": true,
+    "detail": "3a7fc24ec1 (2023-05-10) -> 891b98fb4f (2025-08-11) 期间 projects/hwloc diff 为空"
+   },
+   {
+    "check": "两类独立阻塞均由同一笔 M 一次性引入",
+    "pass": true,
+    "detail": "M=927fe55896 同时删除 include/private/netloc.h（api）与 Makefile.am/configure.ac 中的 netloc 构建目录（configuration）"
+   },
+   {
+    "check": "只修一类不足以恢复构建（mix 必要性实测）",
+    "pass": true,
+    "detail": "probe [B2]：仅用 H 的 hwloc_fuzzer.c 可编出 .o，但旧 build.sh 链接命令仍因缺 ./netloc/.libs/libnetloc.a 报 rc=1"
+   },
+   {
+    "check": "H 中其余两处顺手改动（--recurse-submodules / -I$SRC/hwloc/private）非额外阻塞源",
+    "pass": true,
+    "detail": "hwloc 仓库无 .gitmodules 且无 hwloc/private 目录（private.h 位于 include/private/private.h）"
+   },
+   {
+    "check": "change.diff 可在 M^1 上 git apply --check -C1，harness_fix.diff 与 H^1/H 逐字节可逆",
+    "pass": true,
+    "detail": "脚本自动实测通过"
+   }
+  ],
+  "budget_note": "本机使用 MinGW-w64 gcc + ar 对 M^1 与 M 的真实头文件树、hwloc/base64.c 及构建产物目录布局做了四象限编译+链接+运行实测（见 verification/probe.log）；未在 OSS-Fuzz Docker 容器内跑完整 autotools 构建。"
+ },
+ "urls": {
+  "M": "https://github.com/open-mpi/hwloc/commit/927fe558960207a8e5fae47ea556497c914e4e8f",
+  "M_parent": "https://github.com/open-mpi/hwloc/commit/a6763631dca5973eb5ea5fc8b17ad4127cb48dcf",
+  "H": "https://github.com/google/oss-fuzz/commit/47a824ff18e4a8b0da2839e8eab189efccf7be2f",
+  "harness_init": "https://github.com/google/oss-fuzz/commit/3a7fc24ec1c9eccc150373382ab55fd6fc4fcf5b"
+ }
+}

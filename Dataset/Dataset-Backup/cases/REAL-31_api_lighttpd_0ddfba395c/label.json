@@ -1,0 +1,114 @@
+{
+ "schema": "3.0",
+ "id": "REAL-31",
+ "label": "positive",
+ "need_visibility": "silent",
+ "degradation_type": "api",
+ "mix_components": null,
+ "introduced_by_this_change": false,
+ "discovery_route": "mined",
+ "gt_source": "oss_fuzz_fix",
+ "change_origin": "real",
+ "canonical_repo": "https://github.com/lighttpd/lighttpd1.4",
+ "event_key": {
+  "harness": "projects/lighttpd/fuzz_utils.c",
+  "gap_signature": "sha256:da89084e24895e61237d666acfd84d873c0ef3e4a7ed6fb509b51b4127bb56ab",
+  "harness_introduced_at": null
+ },
+ "uniqueness": {
+  "patch_id": "554d0c0e84afd4416ac447da0b23f99bbb1da4cc"
+ },
+ "gap": {
+  "lines": [
+   "        case 2:",
+   "            buffer_is_valid_UTF8(b);",
+   "            break;"
+  ],
+  "blockers": [
+   {
+    "kind": "pure_attribute_call_elided",
+    "detail": "buffer.h 把 buffer_is_valid_UTF8() 声明为 __attribute_pure__（buffer.h:193-195，`__attribute_nonnull__()` + `__attribute_pure__`）。fuzz_utils.c 的 case 2 只调用、不消费返回值：`buffer_is_valid_UTF8(b);`。编译器按 pure 语义判定该调用无副作用、结果未使用，直接删除；-O1 下 case 2 的函数体只剩一条 ret，UTF-8 校验逻辑一次都不执行。"
+   }
+  ]
+ },
+ "evidence": [
+  "lighttpd buffer.h（M=7c7fd6819e，2026-07-14，\"[h2] fix custom error handler w/ req body (fixes #3316)\"，库侧仅改 src/h2.c）保留既有声明：`__attribute_nonnull__()` / `__attribute_pure__` / `int buffer_is_valid_UTF8(const buffer *b);`，属性与声明长期存在（可追溯到 2019 年的 [core] __attribute_pure__ 系列）",
+  "H=0ddfba395c63（2026-09-18，#16122）的提交说明直接写明：`buffer_is_valid_UTF8()` is `__attribute_pure__`, so discarding the result lets the compiler delete the call. At -O1 the discarding form emits a bare `ret`, so case 2 fuzzes nothing.",
+  "本地编译探针（clang 21.1.8，verification/probe.log）：同一 TU 内 `discarded_form` 在 -O1/-O2 下函数体只有 `retq`，`used_form`（把结果写入 volatile）保留 `callq buffer_is_valid_UTF8@PLT`"
+ ],
+ "rationale": {
+  "zh": "lighttpd 的 buffer.h 给 buffer_is_valid_UTF8 标了 __attribute_pure__：该函数的返回值只依赖参数与全局内存，且无副作用。harness 的 case 2 写成 `buffer_is_valid_UTF8(b);`——只调用、丢掉返回值。编译器据此认定这次调用没有任何可观察效果，在 -O1 就把整条调用删掉，case 2 的函数体退化成一条 ret。于是 fuzz_utils 虽然构建成功、也能跑，但 UTF-8 校验这条路径的覆盖率恒为 0，属于典型的隐性（silent）退化：不报错、不崩溃，只是目标代码永远执行不到。修复不需要动库，只要把返回值写到一个 volatile 变量里，让调用有可观察效果。",
+  "en": "buffer.h declares buffer_is_valid_UTF8 with __attribute_pure__. The harness calls it in case 2 and discards the result, so the compiler sees no observable effect and deletes the call; at -O1 the case body is a bare `ret`. The target still builds and runs, but the UTF-8 validation path has zero coverage - a silent gap. The fix is harness-side only: store the result in a volatile sink. (H=0ddfba395c63, #16122.)"
+ },
+ "verification": {
+  "strict_git": {
+   "M": "7c7fd6819eded98a2c20b4b6e17e73d4c278d1a1",
+   "M_parent": "66e0f824dcf0d77526f99caabc883e09cc2c6cd6",
+   "M_on_mainline": true,
+   "M_date": "2026-07-14",
+   "M_subject": "[h2] fix custom error handler w/ req body (fixes #3316)",
+   "harness_exists_at": [
+    "M^1",
+    "M",
+    "H^1",
+    "H"
+   ],
+   "H": "0ddfba395c634ac915c7a1315e8c4d6f2bd03d8c",
+   "H_date": "2026-09-18",
+   "H_subject": "lighttpd: consume the buffer_is_valid_UTF8() result so the call survives -O1 (#16122)",
+   "H_symbols_in_diff": [
+    "buffer_is_valid_UTF8",
+    "utf8_sink"
+   ]
+  },
+  "compile_matrix": {
+   "h(M^1) x lib(M^1)": {
+    "status": "ok",
+    "mode": "构建通过；case 2 的调用被 pure 语义删除",
+    "errors": []
+   },
+   "h(M^1) x lib(M)": {
+    "status": "ok",
+    "mode": "同上，缺陷与库版本无关",
+    "errors": []
+   },
+   "h(H) x lib(M)": {
+    "status": "ok",
+    "mode": "返回值写入 static volatile int utf8_sink，调用保留",
+    "errors": []
+   }
+  },
+  "explicit_signal": null,
+  "silent_signal": "case 2 的 buffer_is_valid_UTF8() 调用被编译器删除：-O1 反汇编函数体只有 retq（探针见 probe.log），该分支对 UTF-8 校验代码的覆盖率恒为 0。H 把结果写入 volatile sink 后 callq 恢复。",
+  "verdict": "PASS",
+  "evidence_level": "B",
+  "checks": [
+   {
+    "check": "函数声明带 pure 属性",
+    "pass": true,
+    "detail": "buffer.h:193-195 `__attribute_nonnull__()` / `__attribute_pure__`"
+   },
+   {
+    "check": "harness 丢弃返回值",
+    "pass": true,
+    "detail": "fuzz_utils.c case 2: `buffer_is_valid_UTF8(b);`"
+   },
+   {
+    "check": "调用确实被删除",
+    "pass": true,
+    "detail": "clang -O1/-O2 下 discarded_form 体为 `retq`，used_form 保留 `callq ...@PLT`"
+   },
+   {
+    "check": "H 只改 harness",
+    "pass": true,
+    "detail": "H diff 仅 fuzz_utils.c：新增 static volatile int utf8_sink 并赋值"
+   }
+  ],
+  "budget_note": "未在 OSS-Fuzz 容器内构建 lighttpd；用 clang 21.1.8 对相同调用形态做 -O1/-O2 反汇编探针，结论与 H 的提交说明一致。"
+ },
+ "urls": {
+  "M": "https://github.com/lighttpd/lighttpd1.4/commit/7c7fd6819eded98a2c20b4b6e17e73d4c278d1a1",
+  "M_parent": "https://github.com/lighttpd/lighttpd1.4/commit/66e0f824dcf0d77526f99caabc883e09cc2c6cd6",
+  "H": "https://github.com/google/oss-fuzz/commit/0ddfba395c634ac915c7a1315e8c4d6f2bd03d8c"
+ }
+}

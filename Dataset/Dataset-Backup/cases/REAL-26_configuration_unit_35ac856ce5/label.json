@@ -1,0 +1,108 @@
+{
+ "schema": "3.0",
+ "id": "REAL-26",
+ "label": "positive",
+ "need_visibility": "explicit",
+ "degradation_type": "configuration",
+ "mix_components": null,
+ "introduced_by_this_change": true,
+ "discovery_route": "mined",
+ "gt_source": "oss_fuzz_fix",
+ "change_origin": "real",
+ "canonical_repo": "https://github.com/nginx/unit",
+ "event_key": {
+  "harness": "projects/unit/fuzzer/Makefile",
+  "gap_signature": "sha256:e187980ce97613678fa80c19d927e4e9f5f3b95ea5e848001797e75d4264863b",
+  "harness_introduced_at": null
+ },
+ "uniqueness": {
+  "patch_id": "aa3b17b505710818c8015ae6242b1e79e5a4d06d"
+ },
+ "gap": {
+  "lines": [],
+  "blockers": [
+   {
+    "kind": "build_output_path_moved",
+    "detail": "M=6e16d7ac 把构建产物从 $NXT_BUILD_DIR/ 迁到 $NXT_BUILD_DIR/lib/ 与 $NXT_BUILD_DIR/include/：auto/make 里 libnxt 目标由 $NXT_BUILD_DIR/$NXT_LIB_STATIC 改成 $NXT_BUILD_DIR/lib/$NXT_LIB_STATIC，NXT_LIB_INCS 的 -I 也从 $NXT_BUILD_DIR 改成 $NXT_BUILD_DIR/include。projects/unit/fuzzer/Makefile 仍用 -I ../build 与 -L../build/，编译期找不到 nxt 头文件、链接期找不到 -lnxt，构建直接失败。"
+   }
+  ]
+ },
+ "evidence": [
+  "M=6e16d7ac5bb8（2023-03-22，\"Auto: mirroring installation structure in build tree.\"）的 auto/make diff：`-for nxt_inc in src $NXT_BUILD_DIR` → `+for nxt_inc in src $NXT_BUILD_DIR/include`；`-$NXT_BUILD_DIR/$NXT_LIB_STATIC:` → `+$NXT_BUILD_DIR/lib/$NXT_LIB_STATIC:`",
+  "H=35ac856ce5a8e9（2023-04-14，#10061）只改 projects/unit/fuzzer/Makefile 两行：INC 追加 `-I../build/include/`，LibINC 由 `-L../build/` 改成 `-L../build/lib/`",
+  "本地按 M 的布局构造 build/include + build/lib，用旧 Makefile 的链接命令（gcc -L../build/ -lnxt）实测报 `cannot find -lnxt`；换 -L../build/lib/ 后链接通过（见 verification/probe.log）"
+ ],
+ "rationale": {
+  "zh": "unit 的 auto/make 在 2023-03-22 的 6e16d7ac 里把整个安装布局镜像进构建树：库从 $NXT_BUILD_DIR 挪到 $NXT_BUILD_DIR/lib，头文件从 $NXT_BUILD_DIR 挪到 $NXT_BUILD_DIR/include。这不是 API 变化，而是构建产物的落点变化，因此 C 代码一行都不用改——可 oss-fuzz 的 projects/unit/fuzzer/Makefile 是用绝对相对路径写死 -I ../build 与 -L../build/ 的：编译期 nxt 头文件不在 ../build 下（在 ../build/include），链接期 ../build 下也没有 libnxt.a（在 ../build/lib）。结果是 harness 侧构建直接失败（Issue 57574），属于纯粹的 configuration 型显式退化。三周后 H=35ac856ce5a8e 把两个路径补上，只改两行。",
+  "en": "nginx unit commit 6e16d7ac (2023-03-22) mirrored the install layout into the build tree: libraries moved to $NXT_BUILD_DIR/lib and headers to $NXT_BUILD_DIR/include. This is a build-output relocation rather than an API change, so no C code needs editing - but the OSS-Fuzz harness Makefile hardcodes -I ../build and -L../build/, where the headers and libnxt.a no longer live. The harness build fails (issue 57574), a pure configuration-type explicit degradation. H=35ac856ce5a8e fixes the two paths three weeks later."
+ },
+ "verification": {
+  "strict_git": {
+   "M": "6e16d7ac5bb86140a55ea30a35c69ee0df3eff8d",
+   "M_parent": "5ba79b9b524ef746bc3269520c3f6b893f39275c",
+   "M_on_mainline": true,
+   "M_date": "2023-03-22",
+   "M_subject": "Auto: mirroring installation structure in build tree.",
+   "harness_exists_at": [
+    "M^1",
+    "M",
+    "H^1",
+    "H"
+   ],
+   "H": "35ac856ce5a8e9ccf3e11bea87856d4ac31415ce",
+   "H_date": "2023-04-14",
+   "H_subject": "[unit] Issue 57574 build failure (#10061)",
+   "H_symbols_in_diff": [
+    "NXT_BUILD_DIR/lib",
+    "build/include",
+    "build/lib"
+   ]
+  },
+  "compile_matrix": {
+   "h(M^1) x lib(M^1)": {
+    "status": "ok",
+    "mode": "按 auto/make 的旧布局：libnxt.a 在 build/ 根、头文件在 build/ 根；旧 Makefile -I ../build -L../build/ 可解析",
+    "errors": []
+   },
+   "h(M^1) x lib(M)": {
+    "status": "compile_error",
+    "mode": "按 M 的新布局：build/lib/libnxt.a、build/include/nxt/*.h",
+    "errors": [
+     "gcc -L../build/ -lnxt → ld: cannot find -lnxt（rc=1，见 probe.log）"
+    ]
+   },
+   "h(H) x lib(M)": {
+    "status": "ok",
+    "mode": "H 的 Makefile 用 -I../build/include/ 与 -L../build/lib/",
+    "errors": []
+   }
+  },
+  "explicit_signal": "链接失败：按 M 布局（libnxt.a 在 build/lib）用旧 Makefile 的 -L../build/ 链接，ld 报 cannot find -lnxt（rc=1）；换成 H 的 -L../build/lib/ 后 rc=0。见 verification/probe.log。",
+  "silent_signal": null,
+  "verdict": "PASS",
+  "evidence_level": "B",
+  "checks": [
+   {
+    "check": "M 改了构建产物的落点",
+    "pass": true,
+    "detail": "auto/make: $NXT_BUILD_DIR/$NXT_LIB_STATIC → $NXT_BUILD_DIR/lib/$NXT_LIB_STATIC；-I $NXT_BUILD_DIR → -I $NXT_BUILD_DIR/include"
+   },
+   {
+    "check": "旧 harness 仍指向旧落点",
+    "pass": true,
+    "detail": "fuzzer/Makefile: INC=-I ../src -I ../build -I../src/test/；LibINC=-L../build/"
+   },
+   {
+    "check": "H 只改这两处路径",
+    "pass": true,
+    "detail": "H diff: +-I../build/include/，LibINC=-L../build/lib/"
+   }
+  ],
+  "budget_note": "未在 OSS-Fuzz 容器内构建 unit 本体（需 autoconf/configure 全量）；证据取自 auto/make 的 diff 与 harness Makefile 的路径对照，并用构造目录做了链接探针。"
+ },
+ "urls": {
+  "M": "https://github.com/nginx/unit/commit/6e16d7ac5bb86140a55ea30a35c69ee0df3eff8d",
+  "M_parent": "https://github.com/nginx/unit/commit/5ba79b9b524ef746bc3269520c3f6b893f39275c",
+  "H": "https://github.com/google/oss-fuzz/commit/35ac856ce5a8e9ccf3e11bea87856d4ac31415ce"
+ }
+}
