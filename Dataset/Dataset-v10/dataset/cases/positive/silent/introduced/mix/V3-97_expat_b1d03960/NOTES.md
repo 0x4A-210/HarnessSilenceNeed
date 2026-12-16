@@ -1,10 +1,9 @@
-# REAL-13 — expat @ b1d03960
+# V3-97 — expat @ b1d03960
 
 - label: **positive** / silent / type `mix` (api + state + configuration) / introduced_by_this_change = True
 - change: https://github.com/libexpat/libexpat/commit/b1d039607d3d8a042bf0466bfcc1c0f104e353c8 (lib: Protect against billion laughs attacks)
-- origin: real_github; route: manual_analysis; gt: code_analysis
-- harness: oss ['parse_fuzzer.c', 'xml_fuzzer.c'] (targets `parse_fuzzer`, `xml_fuzzer`)
-- fix H: TBD (not yet identified from OSS-Fuzz history)
+- origin: real_github; route: head_audit; gt: counterfactual_fix
+- harness: intree ['expat/fuzz/xml_parse_fuzzer.c'] (target `xml_parse_fuzzer_UTF-8`)
 
 ## 理由
 

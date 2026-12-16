@@ -57,18 +57,18 @@ verification/   实验记录和修复 diff
 
 ## 分布
 
-阳性每格 4 条，阴性每格 8 条。主集 36 个格子均达到当前目录中的实际数量。
+阳性每格 4 条、阴性每格 8 条是原始配额；经 2026-12-16 语义核对并重标 16 条样本的类型后，各类型实际数量见下表（主标签待定的样本未改动）。
 
 当前 `cases/` 中编号范围为 V3-01–V3-192，每个编号对应唯一一个目录，共 **192 个唯一编号**。（此前 haproxy、nghttp2 两条都被编为 V3-61、而 V3-176 空缺；现已将 haproxy 一条改编为 V3-176。）
 
 | 类型 | 阳-显式-本次 | 阳-显式-非本次 | 阳-隐式-本次 | 阳-隐式-非本次 | 阴-显式 | 阴-隐式 | 合计 |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| api | 4 | 4 | 4 | 4 | 8 | 8 | **32** |
-| configuration | 4 | 4 | 4 | 4 | 8 | 8 | **32** |
-| input_format | 4 | 4 | 4 | 4 | 8 | 8 | **32** |
-| state | 4 | 4 | 4 | 4 | 8 | 8 | **32** |
-| lifecycle | 4 | 4 | 4 | 4 | 8 | 8 | **32** |
-| mix | 4 | 4 | 4 | 4 | 8 | 8 | **32** |
+| api | 5 | 4 | 4 | 4 | 7 | 12 | **36** |
+| configuration | 4 | 4 | 4 | 4 | 10 | 6 | **32** |
+| input_format | 4 | 4 | 4 | 4 | 7 | 11 | **34** |
+| state | 4 | 4 | 4 | 4 | 8 | 9 | **33** |
+| lifecycle | 3 | 4 | 4 | 4 | 8 | 5 | **28** |
+| mix | 4 | 4 | 4 | 4 | 8 | 5 | **29** |
 | **合计** | 24 | 24 | 24 | 24 | 48 | 48 | **192** |
 
 | 维度 | 分布 |
@@ -185,47 +185,47 @@ verification/   实验记录和修复 diff
 | V3-99 | V3-99_libyaml_2ca0fab2b9 | 阴 | 隐式 | — | state | experiment | [2ca0fab2b9](https://github.com/yaml/libyaml/commit/2ca0fab2b9102fc90baeb244e011579b7d38b1b4) (2026-05-05) |
 | V3-100 | V3-100_libyaml_51843fe482 | 阴 | 隐式 | — | state | experiment | [51843fe482](https://github.com/yaml/libyaml/commit/51843fe48257c6b7b6e70cdec1db634f64a40818) (2024-04-08) |
 | V3-101 | V3-101_libyaml_f41d3600d6 | 阴 | 隐式 | — | input_format | experiment | [f41d3600d6](https://github.com/yaml/libyaml/commit/f41d3600d6497046b4532706b3729d049061d856) (2020-06-01) |
-| V3-102 | V3-102_libplist_f252f243f9 | 阴 | 隐式 | — | state | experiment | [f252f243f9](https://github.com/libimobiledevice/libplist/commit/f252f243f9774b2b830172b49aa340d6994d8081) (2026-11-05) |
+| V3-102 | V3-102_libplist_f252f243f9 | 阴 | 隐式 | — | lifecycle | experiment | [f252f243f9](https://github.com/libimobiledevice/libplist/commit/f252f243f9774b2b830172b49aa340d6994d8081) (2026-11-05) |
 | V3-103 | V3-103_libplist_621886ffc0 | 阴 | 隐式 | — | state | experiment | [621886ffc0](https://github.com/libimobiledevice/libplist/commit/621886ffc072699a530530fe544f828b9b2a8ef8) (2026-11-05) |
 | V3-104 | V3-104_libplist_3cfe224752 | 阴 | 隐式 | — | input_format | experiment | [3cfe224752](https://github.com/libimobiledevice/libplist/commit/3cfe22475244cc1e924b6fd189234c130d6c5914) (2026-11-07) |
 | V3-105 | V3-105_jansson_e972497b96 | 阴 | 隐式 | — | input_format | experiment | [e972497b96](https://github.com/akheron/jansson/commit/e972497b965c165f0f4db29d6f2aab43fde43553) (2026-11-23) |
 | V3-106 | V3-106_cmark_f4a3a00bc7 | 阴 | 隐式 | — | state | experiment | [f4a3a00bc7](https://github.com/commonmark/cmark/commit/f4a3a00bc7d28b9e45f13e0674e2fbd95161d9e1) (2026-05-27) |
-| V3-107 | V3-107_pcre2_ffa64a462e | 阴 | 隐式 | — | configuration | experiment | [ffa64a462e](https://github.com/PCRE2Project/pcre2/commit/ffa64a462e1d31b2c8afd15634e1e4f7072e0a71) (2026-09-25) |
+| V3-107 | V3-107_pcre2_ffa64a462e | 阴 | 隐式 | — | api | experiment | [ffa64a462e](https://github.com/PCRE2Project/pcre2/commit/ffa64a462e1d31b2c8afd15634e1e4f7072e0a71) (2026-09-25) |
 | V3-108 | V3-108_libplist_9ef0d05265 | 阴 | 隐式 | — | api | experiment | [9ef0d05265](https://github.com/libimobiledevice/libplist/commit/9ef0d05265198ede1fd14271ab3f4812d34ebe2e) (2026-02-08) |
 | V3-109 | V3-109_zstd_cbbc114e5d | 阴 | 显式 | — | configuration | experiment | [cbbc114e5d](https://github.com/facebook/zstd/commit/cbbc114e5db96a14b2bdee19ce48b8e6f2aa18b1) (2026-09-14) |
 | V3-110 | V3-110_libplist_d0e6ef114a | 阴 | 隐式 | — | api | experiment | [d0e6ef114a](https://github.com/libimobiledevice/libplist/commit/d0e6ef114aef98c410e59e30cc203489ddf3ba52) (2026-01-23) |
 | V3-111 | V3-111_lz4_4f78fe8e10 | 阴 | 隐式 | — | mix（api, state） | experiment | [4f78fe8e10](https://github.com/lz4/lz4/commit/4f78fe8e100103214f2f1a8e51dd6e0ab648d5d5) (2026-11-21) |
 | V3-112 | V3-112_jansson_1f875ce6df | 阴 | 隐式 | — | configuration | experiment | [1f875ce6df](https://github.com/akheron/jansson/commit/1f875ce6df1cd345519a5c62211d1820c9cd6578) (2025-07-14) |
-| V3-113 | V3-113_cmark_327914af72 | 阴 | 隐式 | — | configuration | experiment | [327914af72](https://github.com/commonmark/cmark/commit/327914af72570b4861df7d9d75553e30ee1d39fb) (2026-10-10) |
-| V3-114 | V3-114_cmark_93e4801bd3 | 阴 | 隐式 | — | api | experiment | [93e4801bd3](https://github.com/commonmark/cmark/commit/93e4801bd39ac6ce859a24fbbaef043c2cc8daab) (2026-06-10) |
-| V3-115 | V3-115_cmark_2cea26678d | 阴 | 隐式 | — | lifecycle | experiment | [2cea26678d](https://github.com/commonmark/cmark/commit/2cea26678d490438b8b1d0f7fd85b72f926227b1) (2026-06-06) |
+| V3-113 | V3-113_cmark_327914af72 | 阴 | 隐式 | — | api | experiment | [327914af72](https://github.com/commonmark/cmark/commit/327914af72570b4861df7d9d75553e30ee1d39fb) (2026-10-10) |
+| V3-114 | V3-114_cmark_93e4801bd3 | 阴 | 隐式 | — | configuration | experiment | [93e4801bd3](https://github.com/commonmark/cmark/commit/93e4801bd39ac6ce859a24fbbaef043c2cc8daab) (2026-06-10) |
+| V3-115 | V3-115_cmark_2cea26678d | 阴 | 隐式 | — | api | experiment | [2cea26678d](https://github.com/commonmark/cmark/commit/2cea26678d490438b8b1d0f7fd85b72f926227b1) (2026-06-06) |
 | V3-116 | V3-116_pcre2_d7bd2cf85c | 阴 | 显式 | — | configuration | experiment | [d7bd2cf85c](https://github.com/PCRE2Project/pcre2/commit/d7bd2cf85cc59e2f76f46958cc861be6c92da5f0) (2026-10-07) |
-| V3-117 | V3-117_cmark_546b30e8ef | 阴 | 隐式 | — | configuration | experiment | [546b30e8ef](https://github.com/commonmark/cmark/commit/546b30e8efdc3958a6feb471095800eb14c9cc1e) (2026-11-06) |
+| V3-117 | V3-117_cmark_546b30e8ef | 阴 | 隐式 | — | api | experiment | [546b30e8ef](https://github.com/commonmark/cmark/commit/546b30e8efdc3958a6feb471095800eb14c9cc1e) (2026-11-06) |
 | V3-118 | V3-118_cmark_798dce5dd6 | 阴 | 隐式 | — | api | experiment | [798dce5dd6](https://github.com/commonmark/cmark/commit/798dce5dd631da7947e4c49b3f6862a580b300e0) (2026-02-22) |
-| V3-119 | V3-119_cmark_57926f0241 | 阴 | 隐式 | — | lifecycle | experiment | [57926f0241](https://github.com/commonmark/cmark/commit/57926f02417fcdd305111a79b85af217a69b4a7e) (2025-09-03) |
+| V3-119 | V3-119_cmark_57926f0241 | 阴 | 隐式 | — | api | experiment | [57926f0241](https://github.com/commonmark/cmark/commit/57926f02417fcdd305111a79b85af217a69b4a7e) (2025-09-03) |
 | V3-120 | V3-120_libmicrohttpd2_81e09d29ed | 阳 | 显式 | 本次 | lifecycle | oss_fuzz_fix | [81e09d29ed](https://git.gnunet.org/libmicrohttpd2.git/commit/81e09d29ede48bc9443bd8e86c9d090ec74991e0) (2026-07-14) |
-| V3-121 | V3-121_md4c_89a9bf422f | 阴 | 隐式 | — | api | experiment | [89a9bf422f](https://github.com/mity/md4c/commit/89a9bf422f9fe1bd45aaa0af6e14b2be60d57ac1) (2026-10-13) |
-| V3-122 | V3-122_md4c_11e0b309e9 | 阴 | 隐式 | — | lifecycle | experiment | [11e0b309e9](https://github.com/mity/md4c/commit/11e0b309e9b349ebb705a47f08e2f82fcf2634a4) (2026-09-28) |
+| V3-121 | V3-121_md4c_89a9bf422f | 阴 | 隐式 | — | input_format | experiment | [89a9bf422f](https://github.com/mity/md4c/commit/89a9bf422f9fe1bd45aaa0af6e14b2be60d57ac1) (2026-10-13) |
+| V3-122 | V3-122_md4c_11e0b309e9 | 阴 | 隐式 | — | state | experiment | [11e0b309e9](https://github.com/mity/md4c/commit/11e0b309e9b349ebb705a47f08e2f82fcf2634a4) (2026-09-28) |
 | V3-123 | V3-123_lz4_0b0e3330bc | 阳 | 显式 | 非本次 | lifecycle | oss_fuzz_fix | [0b0e3330bc](https://github.com/lz4/lz4/commit/0b0e3330bcc62b8582ce6fee3a7465391f7b56c7) (2022-07-10) |
 | V3-124 | V3-124_libevent_0797e20783 | 阳 | 显式 | 非本次 | lifecycle | oss_fuzz_fix | [0797e20783](https://github.com/libevent/libevent/commit/0797e207839f7cfe1333474dac1745a0973b7a2f) (2023-09-02) |
 | V3-125 | V3-125_unbound_bc703c9129 | 阳 | 显式 | 本次 | state | oss_fuzz_fix | [bc703c9129](https://github.com/NLnetLabs/unbound/commit/bc703c91293fa33b23a79e8499c2ef7b9933680d) (2026-05-20) |
 | V3-126 | V3-126_libcbor_4232592f40 | 阴 | 隐式 | — | api | experiment | [4232592f40](https://github.com/PJK/libcbor/commit/4232592f4033220e779354288fc6ac5f188aab46) (2026-10-29) |
 | V3-127 | V3-127_libxml2_944cc23c84 | 阳 | 显式 | 本次 | state | historical_fix | [944cc23c84](https://github.com/GNOME/libxml2/commit/944cc23c84b979353b2d2c6e9921299ffd8f9b70) (2024-07-03) |
 | V3-128 | V3-128_nghttp2_7262774042 | 阴 | 显式 | — | lifecycle | experiment | [7262774042](https://github.com/nghttp2/nghttp2/commit/7262774042b8f2cebfa2c80784e87f9d2d66e02a) (2026-11-20) |
-| V3-129 | V3-129_wabt_2304811313 | 阳 | 显式 | 本次 | lifecycle | counterfactual_fix | [2304811313](https://github.com/WebAssembly/wabt/commit/2304811313bc496fe49054181693c518dbfef4d6) (2026-06-22) |
-| V3-130 | V3-130_pcre2_53897aac03 | 阴 | 隐式 | — | lifecycle | experiment | [53897aac03](https://github.com/PCRE2Project/pcre2/commit/53897aac0361175613d88897a952e22aafe72814) (2026-11-14) |
-| V3-131 | V3-131_cmark_d56b4bdced | 阴 | 隐式 | — | mix（a, p, i,  , (, s, t, r, b, u, f,  , l, e, n, g, t, h,  , i, n, t, -, >, p, t, r, d, i, f, f, _, t, ),  , +,  , s, t, a, t, e, /, b, u, f, f, e, r,  , (, b, u, f, f, e, r,  , g, r, o, w, t, h, ,,  , U, T, F, -, 8, )） | experiment | [d56b4bdced](https://github.com/commonmark/cmark/commit/d56b4bdced7563c7bd596f8f80dd0521eb8ca34a) (2026-11-10) |
-| V3-132 | V3-132_md4c_6240bca7f2 | 阴 | 隐式 | — | mix（api, input_format） | experiment | [6240bca7f2](https://github.com/mity/md4c/commit/6240bca7f2c39b9981086c021030295b6013c53b) (2026-10-19) |
-| V3-133 | V3-133_md4c_f895c2bbdf | 阴 | 隐式 | — | mix（input_format, state） | experiment | [f895c2bbdf](https://github.com/mity/md4c/commit/f895c2bbdf8fe6fdcd5f5b5cc9edd2e29e6342b1) (2026-10-13) |
+| V3-129 | V3-129_wabt_2304811313 | 阳 | 显式 | 本次 | api | counterfactual_fix | [2304811313](https://github.com/WebAssembly/wabt/commit/2304811313bc496fe49054181693c518dbfef4d6) (2026-06-22) |
+| V3-130 | V3-130_pcre2_53897aac03 | 阴 | 隐式 | — | state | experiment | [53897aac03](https://github.com/PCRE2Project/pcre2/commit/53897aac0361175613d88897a952e22aafe72814) (2026-11-14) |
+| V3-131 | V3-131_cmark_d56b4bdced | 阴 | 隐式 | — | mix（api, state） | experiment | [d56b4bdced](https://github.com/commonmark/cmark/commit/d56b4bdced7563c7bd596f8f80dd0521eb8ca34a) (2026-11-10) |
+| V3-132 | V3-132_md4c_6240bca7f2 | 阴 | 隐式 | — | input_format | experiment | [6240bca7f2](https://github.com/mity/md4c/commit/6240bca7f2c39b9981086c021030295b6013c53b) (2026-10-19) |
+| V3-133 | V3-133_md4c_f895c2bbdf | 阴 | 隐式 | — | input_format | experiment | [f895c2bbdf](https://github.com/mity/md4c/commit/f895c2bbdf8fe6fdcd5f5b5cc9edd2e29e6342b1) (2026-10-13) |
 | V3-134 | V3-134_cmark_b6232e95c0 | 阴 | 隐式 | — | mix（api, state） | experiment | [b6232e95c0](https://github.com/commonmark/cmark/commit/b6232e95c028eee78cdbc84a608815d6a945909c) (2026-05-29) |
 | V3-135 | V3-135_zlib_5c47755331 | 阳 | 显式 | 非本次 | state | oss_fuzz_fix | [5c47755331](https://github.com/madler/zlib/commit/5c47755331cb7354133b82f357ed767578c95649) (2026-02-11) |
 | V3-136 | V3-136_cmark_76cbc2d916 | 阳 | 显式 | 非本次 | configuration | oss_fuzz_fix | [76cbc2d916](https://github.com/commonmark/cmark/commit/76cbc2d9162c1154327a746b8ad0d3f1a72b1b30) (2024-01-15) |
 | V3-137 | V3-137_njs_ef08c95850 | 阳 | 显式 | 本次 | mix（api, configuration） | historical_fix | [ef08c95850](https://github.com/nginx/njs/commit/ef08c9585090b1c41df45a9101a1ba850b6e55ef) (2019-07-30) |
-| V3-138 | V3-138_expat_03cff0d6cd | 阴 | 显式 | — | input_format | experiment | [03cff0d6cd](https://github.com/libexpat/libexpat/commit/03cff0d6cd682f49da36919158e7811f85963858) (2026-05-22) |
+| V3-138 | V3-138_expat_03cff0d6cd | 阴 | 显式 | — | configuration | experiment | [03cff0d6cd](https://github.com/libexpat/libexpat/commit/03cff0d6cd682f49da36919158e7811f85963858) (2026-05-22) |
 | V3-139 | V3-139_openh264_3164a792a8 | 阳 | 显式 | 本次 | configuration | historical_fix | [3164a792a8](https://github.com/cisco/openh264/commit/3164a792a8a22f9d7456c7e2db9280ce5cc7e31b) (2022-05-27) |
-| V3-140 | V3-140_expat_dc156ea168 | 阴 | 显式 | — | api | experiment | [dc156ea168](https://github.com/libexpat/libexpat/commit/dc156ea1685f8c162f9798c5d8c1e32d23d2ab2f) (2022-04-20) |
+| V3-140 | V3-140_expat_dc156ea168 | 阴 | 显式 | — | configuration | experiment | [dc156ea168](https://github.com/libexpat/libexpat/commit/dc156ea1685f8c162f9798c5d8c1e32d23d2ab2f) (2022-04-20) |
 | V3-141 | V3-141_yara_1b2989eee3e8 | 阳 | 显式 | 本次 | configuration | historical_fix | [1b2989eee3](https://github.com/VirusTotal/yara/commit/1b2989eee3e8c3ecb223640b7694a722bc5808ef) (2022-12-19) |
-| V3-142 | V3-142_libcbor_87eb753be4 | 阴 | 隐式 | — | mix（api, input_format） | experiment | [87eb753be4](https://github.com/PJK/libcbor/commit/87eb753be456ec72fa6f54c9f26b81db1ade8a1e) (2026-09-16) |
+| V3-142 | V3-142_libcbor_87eb753be4 | 阴 | 隐式 | — | api | experiment | [87eb753be4](https://github.com/PJK/libcbor/commit/87eb753be456ec72fa6f54c9f26b81db1ade8a1e) (2026-09-16) |
 | V3-143 | V3-143_expat_d97a123d0b | 阴 | 显式 | — | state | experiment | [d97a123d0b](https://github.com/libexpat/libexpat/commit/d97a123d0b48f6a36f3bcc1984b4c287243718fc) (2022-01-29) |
 | V3-144 | V3-144_ntpsec_ecc1b5ef974 | 阳 | 显式 | 本次 | mix（api, configuration） | oss_fuzz_fix | [ecc1b5ef97](https://github.com/ntpsec/ntpsec/commit/ecc1b5ef974d617166c58aa2f308136c39666d77) (2026-04-22) |
 | V3-145 | V3-145_cmark_1252411448 | 阴 | 显式 | — | input_format | experiment | [1252411448](https://github.com/commonmark/cmark/commit/12524114480b87a1ea16be8e84df5b9945297d02) (2026-10-10) |

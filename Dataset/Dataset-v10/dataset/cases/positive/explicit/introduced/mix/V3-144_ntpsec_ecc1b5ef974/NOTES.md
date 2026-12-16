@@ -1,7 +1,7 @@
-# V3-144 — ntpsec @ a70f55cc2b85
+# V3-144 — ntpsec @ ecc1b5ef974d617166c58aa2f308136c39666d77
 
 - label: **positive** / explicit / type `mix`（components = api + configuration）/ introduced_by_this_change = True
-- change: M = `ecc1b5ef974d`（2026-04-22，Add ntskelog to stats files），已用 `.patch` 验证
+- change: M = `ecc1b5ef974d617166c58aa2f308136c39666d77`（2026-04-22，Add ntskelog to stats files），已用 `.patch` 验证
 - origin: real; route: mined; gt: oss_fuzz_fix
 - harness: oss ['projects/ntpsec/fuzz/FuzzServer.c', 'projects/ntpsec/fuzz/Makefile', 'projects/ntpsec/fuzz/setup.c'] (target `FuzzServer`)
 - fix H: https://github.com/google/oss-fuzz/commit/a70f55cc2b852fa599ef51dc33605ce11699b4a6 (ntpsec: Fix build #15750)
@@ -112,9 +112,9 @@ H 的 commit message 自己也写了 "fixes the build for ntpsec on **linkage an
 - **REAL-02** 记 `api`（主因），blocker 只有 `api_signature`。
 - **REAL-05** 记 `mix`，blocker 是 `api_signature` + `link_order` + `missing_symbol`。
 
-因此 `gap_signature` 不同（blocker 集合不同）。`patch_id` 也不同——两条使用各自独立的 M（REAL-02 是 `32a950f65`，本条是 `ecc1b5ef974d`），去重字段互不冲突，可各自独立入库。
+因此 `gap_signature` 不同（blocker 集合不同）。`patch_id` 也不同——两条使用各自独立的 M（REAL-02 是 `32a950f65`，本条是 `ecc1b5ef974d617166c58aa2f308136c39666d77`），去重字段互不冲突，可各自独立入库。
 
-（历史说明：本条早期版本误用 `f94032850fd7` 作为 M，那个提交的 `change.diff` 与旧版 REAL-02 相同，导致 `patch_id` 一度撞车。现已修正为正确的 `ecc1b5ef974d`，`patch_id = f05854e35561d394c3ec8a7a9171e98b660011f4`。）
+（历史说明：本条早期版本误用 `f94032850fd7` 作为 M，那个提交的 `change.diff` 与旧版 REAL-02 相同，导致 `patch_id` 一度撞车。现已修正为正确的 `ecc1b5ef974d617166c58aa2f308136c39666d77`，`patch_id = f05854e35561d394c3ec8a7a9171e98b660011f4`。）
 
 ## 备注
 
