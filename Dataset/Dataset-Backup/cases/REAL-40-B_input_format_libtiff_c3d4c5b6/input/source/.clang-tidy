@@ -1,0 +1,137 @@
+# clang-tidy configuration for libtiff
+#
+# Used by builds configured with -Dclang-tidy=ON, which check every C and C++
+# source file as it is compiled (see cmake/ClangTidy.cmake); with
+# -Dfatal-warnings=ON, any diagnostic fails the build.  The FreeBSD CI jobs
+# build this way.  It applies to the library, tools, tests and contrib code.
+#
+# The checks are enabled in stages: a check is enabled once the whole tree
+# is clean for it.  Each enabled group lists the checks within it which are
+# not (yet) enabled:
+#
+# - "not applicable": the check does not suit libtiff, and is not planned;
+# - "deferred": the tree is not yet clean; these are candidates for the
+#   next stages, once their findings have been fixed (or, where a finding
+#   is a false positive, suppressed with a NOLINT comment saying why).
+#
+# Later stages are planned to enable more misc-* and readability-* checks.
+# Most cert-* checks are aliases of bugprone-* checks, and are not enabled.
+#
+# Suppress a single finding with a comment on (or before) its line, naming
+# the check and giving the reason, for example:
+#   /* NOLINT(bugprone-suspicious-include): compiled again for 12-bit */
+
+Checks: >
+  -*,
+  bugprone-*,
+  -bugprone-easily-swappable-parameters,
+  -bugprone-reserved-identifier,
+  -bugprone-signed-bitwise,
+  -bugprone-unchecked-optional-access,
+  performance-*,
+  -performance-enum-size,
+  -performance-no-int-to-ptr,
+  portability-*,
+  clang-analyzer-*,
+  -clang-analyzer-optin.core.EnumCastOutOfRange,
+  -clang-analyzer-optin.performance.Padding,
+  -clang-analyzer-optin.taint.*,
+  misc-definitions-in-headers,
+  misc-misleading-bidirectional,
+  misc-misleading-identifier,
+  misc-misplaced-const,
+  misc-new-delete-overloads,
+  misc-no-recursion,
+  misc-non-copyable-objects,
+  misc-redundant-expression,
+  misc-throw-by-value-catch-by-reference,
+  misc-unconventional-assign-operator,
+  misc-uniqueptr-reset-release,
+  misc-unused-alias-decls,
+  misc-unused-parameters,
+  misc-unused-using-decls,
+  misc-use-internal-linkage,
+  readability-avoid-unconditional-preprocessor-if,
+  readability-container-data-pointer,
+  readability-duplicate-include,
+  readability-inconsistent-ifelse-braces,
+  readability-redundant-casting,
+  readability-redundant-control-flow,
+  readability-redundant-lambda-parameter-list,
+  readability-redundant-member-init,
+  readability-redundant-nested-if,
+  readability-redundant-string-cstr,
+  readability-simplify-boolean-expr,
+  readability-suspicious-call-argument,
+  readability-use-concise-preprocessor-directives
+
+# bugprone-* not applicable:
+#   easily-swappable-parameters: the public API has many such functions,
+#     which cannot be changed.
+#   reserved-identifier: the library's internal names (_TIFF*) and header
+#     guards use reserved identifiers, which cannot be changed without
+#     breaking compatibility.
+#   signed-bitwise: the codecs operate on bits of signed values
+#     throughout (2165 findings), and a cast at each would only obscure
+#     the code.
+#   unchecked-optional-access: std::optional is only used by the unit
+#     tests, which check it with ASSERT_TRUE(x.has_value()); the check
+#     does not recognise GoogleTest assertions, so reports every access.
+#
+# performance-* not applicable:
+#   enum-size: changing the size of the public C enums would break the ABI.
+#   no-int-to-ptr: C interfaces such as mmap() need integer to pointer
+#     conversions (MAP_FAILED).
+
+# clang-analyzer-* (the Clang static analyser) not applicable:
+#   optin.core.EnumCastOutOfRange: C flag enums (such as t2p_cs_t in
+#     tiff2pdf) combine their values with |, and the tests check invalid
+#     enum values on purpose.
+#   optin.performance.Padding: structure members are ordered for clarity;
+#     reordering struct tiff and TIFFDirectory would only add churn.
+#   optin.taint.*: treats the command-line arguments as untrusted, so that
+#     every use of argv[argc - 1] in the tools is reported.
+
+# misc-* and readability-* checks are enabled individually.  Not applicable:
+#   misc-use-anonymous-namespace: the C sources are also compiled as C++
+#     (by test/unit/test_dirread_internals.cpp, and in the C++ compatibility
+#     mode), where they cannot use namespaces.
+#   readability-non-const-parameter: most of its findings (59) are codec
+#     methods, I/O procedures, put routines and other callbacks, whose
+#     parameter types are set by the function pointer type, and public
+#     functions such as TIFFCIELabToRGBInit(), whose signatures cannot
+#     change; it cannot tell these apart.
+#   misc-include-cleaner (5353 findings): would need a mapping for every
+#     system and codec header.
+#   misc-predictable-rand: its one finding is the PDF file identifier in
+#     tiff2pdf, which need not be unpredictable.
+#   misc-static-assert: needs C11 _Static_assert; libtiff is C99.
+#   readability-isolate-declaration, readability-math-missing-parentheses,
+#     readability-implicit-bool-conversion: style rules that conflict with
+#     the existing code (751, 869 and 564 findings).
+# misc-* and readability-* not yet decided (#1131), worth enabling only if
+# the result reads better on a sample:
+#   readability-else-after-return (134), readability-trivial-switch (18),
+#   readability-avoid-nested-conditional-operator (16)
+#
+# Other groups not enabled:
+#   concurrency-mt-unsafe: the tools and tests are single-threaded; worth
+#     enabling for libtiff/ only, once strerror() in tif_unix.c is
+#     replaced (#1133).
+#   android-cloexec-*: its findings are in the tools, tests and contrib,
+#     which do not run other programs; the library's open() is #1132.
+#   cppcoreguidelines-*, modernize-*: C++ style rules, and the only C++
+#     code is the C++ stream interface and the unit tests.
+
+CheckOptions:
+  # Products of constants, such as 100 * 1024 * 1024, are fixed values
+  # rather than sizes from file data.
+  bugprone-implicit-widening-of-multiplication-result.IgnoreConstantIntExpr: true
+  # An explicit cast to void documents that a result is not needed.
+  bugprone-unused-return-value.AllowCastToVoid: true
+  # !(a && b) often reads better than (!a || !b), so leave it alone.
+  readability-simplify-boolean-expr.SimplifyDeMorgan: false
+
+# Diagnostics are limited to headers in the source tree by the
+# --header-filter option which cmake/ClangTidy.cmake passes to clang-tidy.
+FormatStyle: none

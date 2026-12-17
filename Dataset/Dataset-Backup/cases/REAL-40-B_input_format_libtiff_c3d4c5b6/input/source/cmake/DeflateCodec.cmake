@@ -1,0 +1,70 @@
+# Checks for deflate codec support
+#
+# Copyright © 2015 Open Microscopy Environment / University of Dundee
+# Copyright © 2021 Roger Leigh <rleigh@codelibre.net>
+# Written by Roger Leigh <rleigh@codelibre.net>
+#
+# Permission to use, copy, modify, distribute, and sell this software and
+# its documentation for any purpose is hereby granted without fee, provided
+# that (i) the above copyright notices and this permission notice appear in
+# all copies of the software and related documentation, and (ii) the names of
+# Sam Leffler and Silicon Graphics may not be used in any advertising or
+# publicity relating to the software without the specific, prior written
+# permission of Sam Leffler and Silicon Graphics.
+#
+# THE SOFTWARE IS PROVIDED "AS-IS" AND WITHOUT WARRANTY OF ANY KIND,
+# EXPRESS, IMPLIED OR OTHERWISE, INCLUDING WITHOUT LIMITATION, ANY
+# WARRANTY OF MERCHANTABILITY OR FITNESS FOR A PARTICULAR PURPOSE.
+#
+# IN NO EVENT SHALL SAM LEFFLER OR SILICON GRAPHICS BE LIABLE FOR
+# ANY SPECIAL, INCIDENTAL, INDIRECT OR CONSEQUENTIAL DAMAGES OF ANY KIND,
+# OR ANY DAMAGES WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS,
+# WHETHER OR NOT ADVISED OF THE POSSIBILITY OF DAMAGE, AND ON ANY THEORY OF
+# LIABILITY, ARISING OUT OF OR IN CONNECTION WITH THE USE OR PERFORMANCE
+# OF THIS SOFTWARE.
+
+
+# ZLIB
+set(ZLIB_SUPPORT FALSE)
+# Only search when the option is unset (its default comes from the
+# search) or enabled; -Dzlib=OFF skips the search entirely.
+if(NOT DEFINED zlib OR zlib)
+    find_package(ZLIB)
+endif()
+option(zlib "use zlib (required for Deflate compression)" ${ZLIB_FOUND})
+if(zlib AND NOT ZLIB_FOUND)
+    message(FATAL_ERROR "zlib support requested but zlib was not found; "
+        "set ZLIB_ROOT or CMAKE_PREFIX_PATH to its installation prefix, "
+        "or configure with -Dzlib=OFF")
+endif()
+if(zlib AND ZLIB_FOUND)
+    set(ZLIB_SUPPORT TRUE)
+endif()
+set(ZIP_SUPPORT ${ZLIB_SUPPORT})
+
+# libdeflate
+set(LIBDEFLATE_SUPPORT FALSE)
+# libdeflate is only useful with zlib, so when unset it is searched for
+# only if zlib support is enabled.
+if((NOT DEFINED libdeflate AND ZIP_SUPPORT) OR libdeflate)
+    find_package(Deflate)
+endif()
+set(LIBDEFLATE_DEFAULT FALSE)
+if(Deflate_FOUND AND ZIP_SUPPORT)
+    set(LIBDEFLATE_DEFAULT TRUE)
+endif()
+option(libdeflate "use libdeflate (optional for faster Deflate support, still requires zlib)" ${LIBDEFLATE_DEFAULT})
+unset(LIBDEFLATE_DEFAULT)
+if(libdeflate AND NOT Deflate_FOUND)
+    message(FATAL_ERROR "libdeflate support requested but libdeflate was "
+        "not found; set Deflate_ROOT or CMAKE_PREFIX_PATH to its "
+        "installation prefix, or configure with -Dlibdeflate=OFF")
+endif()
+if(libdeflate AND NOT ZIP_SUPPORT)
+    message(FATAL_ERROR "libdeflate support requested but it requires zlib "
+        "support, which is not enabled; enable zlib, or configure with "
+        "-Dlibdeflate=OFF")
+endif()
+if (libdeflate AND Deflate_FOUND AND ZIP_SUPPORT)
+    set(LIBDEFLATE_SUPPORT TRUE)
+endif()
