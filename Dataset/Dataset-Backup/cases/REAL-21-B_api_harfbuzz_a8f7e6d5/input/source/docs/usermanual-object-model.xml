@@ -1,0 +1,363 @@
+<?xml version="1.0"?>
+<!DOCTYPE book PUBLIC "-//OASIS//DTD DocBook XML V4.3//EN"
+               "http://www.oasis-open.org/docbook/xml/4.3/docbookx.dtd" [
+  <!ENTITY % local.common.attrib "xmlns:xi  CDATA  #FIXED 'http://www.w3.org/2003/XInclude'">
+  <!ENTITY version SYSTEM "version.xml">
+]>
+<chapter id="object-model">
+  <title>The HarfBuzz object model</title>
+  <section id="object-model-intro">
+    <title>An overview of data types in HarfBuzz</title>
+    <para>
+      HarfBuzz features two kinds of data types: non-opaque,
+      pass-by-value types and opaque, heap-allocated types.  This kind
+      of separation is common in C libraries that have to provide
+      API/ABI compatibility (almost) indefinitely.
+    </para>
+    <para>
+      <emphasis>Value types:</emphasis> The non-opaque, pass-by-value
+      types include integer types, enums, and small structs.  Exposing
+      a struct in the public API makes it impossible to expand the
+      struct in the future. As such, exposing structs is reserved for
+      cases where it’s extremely inefficient to do otherwise.
+    </para>
+    <para>
+      In HarfBuzz, several structs, like <literal>hb_glyph_info_t</literal> and
+      <literal>hb_glyph_position_t</literal>, fall into that efficiency-sensitive
+      category and are non-opaque.
+    </para>
+    <para>
+      For all non-opaque structs where future extensibility may be
+      necessary, reserved members are included to hold space for
+      possible future members.  As such, it’s important to provide
+      <function>equal()</function>, and <function>hash()</function>
+      methods for such structs, allowing users of the API do
+      effectively deal with the type without having to
+      adapt their code to future changes.
+    </para>
+    <para>
+      Important value types provided by HarfBuzz include the structs
+      for working with Unicode code points, glyphs, and tags for font
+      tables and features, as well as the enums for many Unicode and
+      OpenType properties.
+    </para>
+  </section>
+
+  <section id="object-model-object-types">
+    <title>Objects in HarfBuzz</title>
+    <para>
+      <emphasis>Object types:</emphasis> Opaque struct types are used
+      for what HarfBuzz loosely calls "objects."  This doesn’t have
+      much to do with the terminology from object-oriented programming
+      (OOP), although some of the concepts are similar.
+    </para>
+    <para>
+      In HarfBuzz, all object types provide certain
+      lifecycle-management APIs.  Objects are reference-counted, and
+      constructed with various <function>create()</function> methods, referenced via
+      <function>reference()</function> and dereferenced using
+      <function>destroy()</function>.
+    </para>
+    <para>
+      For example,
+      the <literal>hb_buffer_t</literal> object has
+      <function>hb_buffer_create()</function> as its constructor,
+      <function>hb_buffer_reference()</function> to reference, and
+      <function>hb_buffer_destroy()</function> to dereference.
+    </para>
+    <para>
+      After construction, each object's properties are accessible only
+      through the setter and getter functions described in the API
+      Reference manual.
+    </para>
+    <para>
+      Note that many object types can be marked as read-only or immutable,
+      facilitating their use in multi-threaded environments.
+    </para>
+    <para>
+      Key object types provided by HarfBuzz include:
+    </para>
+    <itemizedlist spacing="compact">
+      <listitem>
+	<para>
+	  <emphasis>blobs</emphasis>, which act as low-level wrappers around binary
+	  data. Blobs are typically used to hold the contents of a
+	  binary font file.
+	</para>
+      </listitem>
+      <listitem>
+	<para>
+	  <emphasis>faces</emphasis>, which represent typefaces from a
+	  font file, but without specific parameters (such as size) set.
+	</para>
+      </listitem>
+      <listitem>
+	<para>
+	  <emphasis>fonts</emphasis>, which represent instances of a
+	  face with all of their parameters specified.
+	</para>
+      </listitem>
+      <listitem>
+	<para>
+	  <emphasis>buffers</emphasis>, which hold Unicode code points
+	  for characters (before shaping) and the shaped glyph output
+	  (after shaping).
+	</para>
+      </listitem>
+      <listitem>
+	<para>
+	  <emphasis>shape plans</emphasis>, which store the settings
+	  that HarfBuzz will use when shaping a particular text
+	  segment. Shape plans are not generally used by client
+	  programs directly, but as we will see in a later chapter,
+	  they are still valuable to understand.
+	</para>
+      </listitem>
+    </itemizedlist>
+
+  </section>
+
+
+
+  <section id="object-model-lifecycle">
+    <title>Object lifecycle management</title>
+    <para>
+      Each object type in HarfBuzz provides a
+      <function>create()</function> method. Some object types provide
+      additional variants of <function>create()</function> to handle
+      special cases or to speed up common tasks; those variants are
+      documented in the API reference. For example,
+      <function>hb_blob_create_from_file()</function> constructs a new
+      blob directly from the contents of a file.
+    </para>
+    <para>
+      All objects are created with an initial reference count of
+      <literal>1</literal>. Client programs can increase the reference
+      count on an object by calling its
+      <function>reference()</function> method. Whenever a client
+      program is finished with an object, it should call its
+      corresponding <function>destroy()</function> method. The destroy
+      method will decrease the reference count on the object and,
+      whenever the reference count reaches zero, it will also destroy
+      the object and free all of the associated memory.
+    </para>
+    <para>
+      All of HarfBuzz's object-lifecycle-management APIs are
+      thread-safe (unless you compiled HarfBuzz from source with the
+      <literal>HB_NO_MT</literal> configuration flag), even when the
+      object as a whole is not thread-safe.
+      It is also permissible to <function>reference()</function> or to
+      <function>destroy()</function> the <literal>NULL</literal>
+      value.
+    </para>
+    <para>
+      Some objects are thread-safe after they have been constructed
+      and set up. The general pattern is to
+      <function>create()</function> the object, make a few
+      <function>set_*()</function> calls to set up the
+      object, and then use it without further modification.
+    </para>
+    <para>
+      To ensure that such an object is not modified, client programs
+      can explicitly mark an object as immutable. HarfBuzz provides
+      <function>make_immutable()</function> methods to mark an object
+      as immutable and <function>is_immutable()</function> methods to
+      test whether or not an object is immutable. Attempts to use
+      setter functions on immutable objects will fail silently; see the API
+      Reference manual for specifics.
+    </para>
+    <para>
+      Note also that there are no "make mutable" methods. If client
+      programs need to alter an object previously marked as immutable,
+      they will need to make a duplicate of the original.
+    </para>
+  </section>
+
+  <section id="object-model-failures">
+    <title>Detecting failures</title>
+    <para>
+      Most HarfBuzz constructors return a shared, inert object on allocation
+      failure. You can pass this object to HarfBuzz functions and destroy it
+      as usual. For example, if <function>hb_font_create()</function> cannot
+      allocate a font, it returns <function>hb_font_get_empty()</function>.
+    </para>
+    <para>
+      Constructors whose names end in <literal>_or_fail</literal> return
+      <literal>NULL</literal> on failure. Use
+      <link linkend="hb-blob-create-or-fail">hb_blob_create_or_fail()</link>
+      to wrap data in memory,
+      <link linkend="hb-blob-create-from-file-or-fail">hb_blob_create_from_file_or_fail()</link>
+      to read a file, or
+      <link linkend="hb-face-create-or-fail">hb_face_create_or_fail()</link>
+      to open a face at a given index in a blob. Check the return value
+      before using the object.
+    </para>
+    <para>
+      Buffers, sets, and maps record allocation failures on the object.
+      You can check
+      <link linkend="hb-buffer-allocation-successful">hb_buffer_allocation_successful()</link>
+      after adding text,
+      <link linkend="hb-set-allocation-successful">hb_set_allocation_successful()</link>
+      after adding set members, or
+      <link linkend="hb-map-allocation-successful">hb_map_allocation_successful()</link>
+      after inserting map entries. Each function also returns false for
+      its type’s empty singleton.
+    </para>
+  </section>
+
+
+  <section id="object-model-user-data">
+    <title>User data</title>
+    <para>
+      To better integrate with client programs, HarfBuzz's objects
+      offer a "user data" mechanism that can be used to attach
+      arbitrary data to the object.  User-data attachment can be
+      useful for tying the lifecycles of various pieces of data
+      together, or for creating language bindings.
+    </para>
+    <para>
+      Each object type has a <function>set_user_data()</function>
+      method and a <function>get_user_data()</function> method. The
+      <function>set_user_data()</function> methods take a client-provided
+      <literal>key</literal> and a pointer,
+      <literal>user_data</literal>, pointing to the data itself. Once
+      the key-data pair has been attached to the object, the
+      <function>get_user_data()</function> method can be called with
+      the key, returning the <function>user_data</function> pointer.
+    </para>
+    <para>
+      The <function>set_user_data()</function> methods also support an
+      optional <function>destroy</function> callback. Client programs
+      can set the <function>destroy</function> callback and receive
+      notification from HarfBuzz whenever the object is destructed.
+    </para>
+    <para>
+      Finally, each <function>set_user_data()</function> method allows
+      the client program to set a <literal>replace</literal> Boolean
+      indicating whether or not the function call should replace any
+      existing <literal>user_data</literal>
+      associated with the specified key.
+    </para>
+  </section>
+
+
+
+  <section id="object-model-blobs">
+    <title>Blobs</title>
+    <para>
+      While most of HarfBuzz's object types are specific to the
+      shaping process, <emphasis>blobs</emphasis> are somewhat
+      different.
+    </para>
+    <para>
+      Blobs are an abstraction designed to negotiate lifecycle and
+      permissions for raw pieces of data.  For example, when you load
+      the raw font data into memory and want to pass it to HarfBuzz,
+      you do so in a <literal>hb_blob_t</literal> wrapper.
+    </para>
+    <para>
+      This allows you to take advantage of HarfBuzz's
+      reference-counting and <function>destroy</function>
+      callbacks. If you allocated the memory for the data using
+      <function>malloc()</function>, you would create the blob using
+    </para>
+<programlisting language="C">
+hb_blob_create (data, length, HB_MEMORY_MODE_WRITABLE, data, free)
+</programlisting>
+    <para>
+      That way, HarfBuzz will call <function>free()</function> on the
+      allocated memory whenever the blob drops its last reference and
+      is deconstructed.  Consequently, the user code can stop worrying
+      about freeing memory and let the reference-counting machinery
+      take care of that.
+    </para>
+    <para>
+      Most of the time, blobs are read-only, facilitating their use in
+      immutable objects.
+    </para>
+  </section>
+
+
+  <section id="object-model-list-getters">
+    <title>Functions that return a list</title>
+    <para>
+      Many HarfBuzz functions return a list of items: the table tags
+      of a face, the script tags of a layout table, the variation axes
+      of a variable font.  HarfBuzz does not allocate these lists.  The
+      caller passes an array, and the function fills it in.  Such
+      functions follow one convention:
+    </para>
+    <itemizedlist spacing="compact">
+      <listitem>
+	<para>
+	  <literal>start_offset</literal> is the index of the first
+	  item to fetch.
+	</para>
+      </listitem>
+      <listitem>
+	<para>
+	  The count is passed by pointer.  Going in, it is the
+	  capacity of the array; coming out, the number of items
+	  written to it.
+	</para>
+      </listitem>
+      <listitem>
+	<para>
+	  The return value is the total number of items, whatever
+	  offset, count and array were passed.
+	</para>
+      </listitem>
+    </itemizedlist>
+    <para>
+      There are two ways to call such a function: with an array and
+      its capacity, or with <literal>NULL</literal> for both the count
+      and the array, to ask only for the total.  The usual pattern is
+      to do one and then the other:
+    </para>
+<programlisting language="C">
+unsigned int count;
+hb_tag_t *tags;
+
+count = hb_ot_layout_table_get_script_tags(face, HB_OT_TAG_GSUB, 0, NULL, NULL);
+tags = malloc(count * sizeof(hb_tag_t));
+hb_ot_layout_table_get_script_tags(face, HB_OT_TAG_GSUB, 0, &amp;count, tags);
+</programlisting>
+    <para>
+      A client with an array of fixed size can instead fetch the list
+      a piece at a time, adding the count that comes back
+      to <literal>start_offset</literal> until it reaches the total.
+    </para>
+<programlisting language="C">
+hb_tag_t tags[32];
+unsigned int offset = 0;
+unsigned int total;
+
+do
+{
+  unsigned int count = sizeof(tags) / sizeof(tags[0]);
+  total = hb_ot_layout_table_get_script_tags(face, HB_OT_TAG_GSUB, offset, &amp;count, tags);
+  for (unsigned int i = 0; i &lt; count; i++)
+    use_script_tag(tags[i]);
+  offset += count;
+}
+while (offset &lt; total);
+</programlisting>
+    <para>
+      Each call sets <literal>count</literal> to the capacity of the
+      array before it is passed, since it comes back as the number of
+      items written.
+    </para>
+    <para>
+      The array may be <literal>NULL</literal> only if the count
+      is <literal>NULL</literal> or zero.  A non-zero count with no
+      array is not a valid call.  HarfBuzz answers it by setting the
+      count to zero and writing nothing; the return value is still the
+      total.
+    </para>
+    <para>
+      A few of these functions leave out the offset or the return
+      value; the API Reference manual describes each.
+    </para>
+  </section>
+
+</chapter>

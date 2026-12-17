@@ -1,0 +1,424 @@
+<?xml version="1.0"?>
+<!DOCTYPE modulesynopsis SYSTEM "../style/modulesynopsis.dtd">
+<?xml-stylesheet type="text/xsl" href="../style/manual.en.xsl"?>
+<!-- $LastChangedRevision$ -->
+<!-- French translation : Lucien GENTIS -->
+
+<!--
+ Licensed to the Apache Software Foundation (ASF) under one or more
+ contributor license agreements.  See the NOTICE file distributed with
+ this work for additional information regarding copyright ownership.
+ The ASF licenses this file to You under the Apache License, Version 2.0
+ (the "License"); you may not use this file except in compliance with
+ the License.  You may obtain a copy of the License at
+
+     http://www.apache.org/licenses/LICENSE-2.0
+
+ Unless required by applicable law or agreed to in writing, software
+ distributed under the License is distributed on an "AS IS" BASIS,
+ WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ See the License for the specific language governing permissions and
+ limitations under the License.
+-->
+
+<modulesynopsis metafile="motorz.xml.meta">
+<name>motorz</name>
+<description>Un MPM (Multi-Processing Module) événementiel léger, rapide et
+autonome basé sur l'ensemble de requêtes et le pool de threads APR,
+particulièrement adapté comme mandataire inverse</description>
+<status>MPM</status>
+<sourcefile>motorz.c</sourcefile>
+<identifier>mpm_motorz_module</identifier>
+
+<summary>
+    <p>Le MPM <module>motorz</module> est une implémentation évènementielle
+    asynchrone. Il combine un ensemble fixe de processus enfants de style prefork
+    avec un cœur construit sur l’ensemble de requêtes d’<glossary>APR</glossary>
+    et un jeu de threads partagés. Chaque processus enfant exécute un ou
+    plusieurs threads <dfn>sondeurs</dfn> dédiés qui surveillent les sockets et
+    les compteurs de délai tout en répartissant les évènements d’entrée/sortie prêts
+    et les compteurs de délai expirés parmi un jeu de threads de travail. Les
+    threads de travail ne sondent jamais ; ils ne font que traiter les
+    connexions/requêtes qui leur sont envoyées.</p>
+
+    <p>Le but est de concevoir un MPM rapide, efficace, autonome et compact qui
+    fonctionne sur les plateformes Unix modernes en s’appuyant le plus possible
+    sur APR, tout en prenant en charge la gestion des connexions asynchrones
+    nécessaire à l’efficacité des connexions persistantes et de HTTP/2.</p>
+
+    <p>Pour utiliser le MPM <module>motorz</module>, ajoutez
+    <code>--with-mpm=motorz</code> aux arguments du script
+    <program>configure</program> lors de la construction de
+    <program>httpd</program>, ou construisez le en tant que module chargeable
+    avec <code>--enable-mpms-shared=motorz</code>.</p>
+
+    <p>Lorsque ce module est construit en tant que module DSO, il peut être
+    chargé avec la commande :</p>
+
+    <highlight language="config">
+LoadModule mpm_motorz_module modules/mod_mpm_motorz.so
+    </highlight>
+
+</summary>
+
+<seealso><a href="../mpm.html">Modules multi-processus (MPMs)</a></seealso>
+<seealso><a href="event.html">Le MPM event</a></seealso>
+<seealso><a href="worker.html">Le MPM worker</a></seealso>
+<seealso><a href="prefork.html">Le MPM prefork</a></seealso>
+<seealso><a href="../bind.html">Définir les adresses et ports qu’utilise le
+serveur HTTP Apache</a></seealso>
+
+<section id="how-it-works"><title>Comment cela fonctionne-t-il</title>
+    <p><module>motorz</module> utilise prefork comme cadre pour la gestion des
+    processus et un cœur à base d’évènements pour la gestion des connexions. Un
+    seul processus de contrôle (le parent) lance un nombre fixe de processus
+    enfants, ce nombre étant défini par la directive <directive
+    module="mpm_common">StartServers</directive>. À la différence des MPM
+    <module>worker</module> et <module>event</module>, le nombre de processus
+    enfants ne varie pas avec la charge : <module>motorz</module> maintient un
+    jeu de processus statique en les remplaçant nombre pour nombre lorsqu’ils
+    quittent. Le parallélisme de traitement au sein d’un hôte est mis en œuvre
+    en ajoutant des threads de travail (<directive
+    module="mpm_common">ThreadsPerChild</directive>) et, lorsque le cheminement
+    du processus de sondage/répartition constitue un goulot d’étranglement, des
+    threads sondeurs (<directive>PollersPerChild</directive>), au lieu de lancer
+    davantage de processus.</p>
+
+    <p>Chaque processus enfant exécute :</p>
+    <ul>
+        <li><strong>Un ou plusieurs threads sondeurs.</strong> Chaque sondeur
+	possède ses propres domaine de sondage, sonnerie de chronomètre (avec un
+	mutex de protection) et liste de recyclage du jeu de transactions non
+	bloquante, de sorte que les sondeurs n’interfèrent pas les uns avec les
+	autres. Un thread sondeur sonde, répartit les évènements d’entrée/sortie
+	prêts et les délais expirés au sein du jeu de threads de travail, et (en
+	ce qui concerne le thread sondeur qui possède le socket d’écoute)
+	accepte de nouvelles connexions. Le nombre de threads sondeurs est
+	contrôlé par la directive <directive>PollersPerChild</directive>.</li>
+
+        <li><strong>Un jeu de threads de travail partagé</strong> (<directive
+	module="mpm_common">ThreadsPerChild</directive>) qui gère la connexion
+	proprement dite et traite les requêtes qui lui sont envoyées. Les
+	threads de travail ne sondent jamais.</li>
+
+        <li><strong>Un superviseur</strong> (le thread principal de l’enfant)
+	qui surveille <directive
+	module="mpm_common">MaxConnectionsPerChild</directive> et la
+	"pipe-of-death / generation", enjoint les threads sondeurs de ralentir
+	et les rejoint lorsqu’ils quittent.</li>
+    </ul>
+
+    <p>Une connexion est attribuée à un thread sondeur au moment de
+    l'acceptation (round-robin) et le reste pendant toute sa durée de vie : elle
+    réinitialise et fait passer à l’état expiré le domaine de sondage et la
+    sonnerie du chronomètre de ce thread sondeur. Utiliser plusieurs threads
+    sondeurs augmente le plafond de débit par rapport à celui d’un sondage par
+    thread unique ; ainsi l’acceptation, la répartition des évènements et
+    l’expiration du délai sont réglées par
+    <directive>PollersPerChild</directive> au lieu d’être sérialisées sur un
+    seul thread.</p>
+
+    <p>Alors que le processus parent est en général démarré en tant que
+    <code>root</code> sous Unix de façon à se lier au port 80, les processus
+    enfants et les threads sont lancés par le serveur sous un utilisateur moins
+    privilégié. Les directives <directive module="mod_unixd">User</directive> et
+    <directive module="mod_unixd">Group</directive> permettent de définir les
+    privilèges des processus enfants du serveur HTTP Apache. Les processus enfants
+    doivent pouvoir lire tout le contenu destiné à être servi, mais cela mis à
+    part, doivent posséder le moins de privilèges possible.</p>
+
+    <p>La directive <directive
+    module="mpm_common">MaxConnectionsPerChild</directive> permet de contrôler
+    la fréquence à laquelle le serveur recycle les processus en retirant les
+    anciens et en en lançant de nouveaux.</p>
+</section>
+
+<section id="async-connections"><title>Gestion des connexions asynchrones</title>
+    <p><module>motorz</module> se définit lui-même comme un MPM asynchrone.
+    Lorsqu’un thread de travail termine la phase active d’une connexion (par
+    exemple, une connexion persistante HTTP entre les requêtes ou une connexion
+    attendant une entrée/sortie), il confie le socket à son thread sondeur au
+    lieu de maintenir un thread de travail inactif. Le thread sondeur attend le
+    prochain évènement sur ce socket (dans les limites du délai défini par la
+    directive <directive module="mpm_common">Timeout</directive>) et n’attribue
+    la connexion à un thread de travail que s’il y a quelque chose à faire. Cela
+    libère les threads de travail des connexions persistantes inactives et
+    permet une gestion efficace de HTTP/2 où la connexion principale est reprise
+    par le MPM entre les requêtes.</p>
+
+    <p>La fermeture avec délai (lingering close) n’est, elle non plus, pas
+    bloquante : plutôt que de bloquer un thread de travail pendant la durée du
+    délai de fermeture, le socket en cours de vidage est confié à la boucle de
+    sondage avec un délai d’inaction limité ; ainsi, le thread de travail est
+    replacé dans le pool immédiatement.</p>
+
+    <p>Les modules qui acceptent une connexion totalement asynchrone (la
+    suspendant et la réactivant plus tard) sont pris en charge ; une connexion
+    suspendue est parquée et réarmée sur son propre thread sondeur lorsqu’elle
+    est réactivée. Comme dans le MPM <module>event</module>, un module qui
+    s'enregistre auprès des points d'ancrage (« hooks »)
+    <code>suspend_connection</code> et <code>resume_connection</code> est
+    informé, au niveau du thread de travail qui met une connexion en attente
+    (entre deux requêtes, ou pendant qu'elle attend des opérations d'E/S ou le
+    vidage des données de sortie), puis à nouveau au niveau du thread de travail
+    qui la reprend — sachant qu'il ne s'agit pas nécessairement du même thread.
+    Les rappels (callbacks) génériques, basés sur le temps ou sur un mécanisme
+    de sondage (poll), de l'interface MPM
+    (<code>ap_mpm_register_timed_callback()</code> et
+    <code>ap_mpm_register_poll_callback()</code>) ne sont pas fournis : ils
+    renvoient <code>APR_ENOTIMPL</code>, et un module doit être en mesure de
+    gérer cette situation.</p>
+</section>
+
+<section id="graceful-stop"><title>Arrêt et redémarrage en douceur (graceful)</title>
+    <p>Lorsqu’on demande à un processus enfant de s’arrêter en douceur (un
+    redémarrage ou arrêt en douceur ou <directive
+    module="mpm_common">MaxConnectionsPerChild</directive>) atteint), il
+    n’accepte plus de connexion, ferme les connexions persistantes inactives, et
+    laisse se terminer toutes les autres connexions, y compris les réponses
+    encore en cours d’écriture, avant de quitter. Ainsi, une génération
+    précédente conserve ses emplacements de processus jusqu’à ce que ses
+    connexions soient fermées ; c’est pourquoi la directive <directive
+    module="mpm_common">ServerLimit</directive> doit prévoir de la place pour
+    les deux générations. La directive <directive
+    module="mpm_common">GracefulShutdownTimeout</directive> permet de définir la
+    durée pendant laquelle le processus parent attend lors d’un arrêt en
+    douceur.</p>
+
+    <p>Si tous les emplacements sont occupés par un processus enfant en cours de
+    terminaison, le processus parent ne peut pas initier de remplacement, et
+    comme il n’a pas de processus enfant de la génération actuelle, aucune
+    nouvelle connexion ne peut être acceptée : il faut attendre jusqu’à ce qu’un
+    processus enfant quitte. Cela nécessite des connexions qui perdurent au-delà
+    de plusieurs redémarrages successifs, comme dans le cas de longs
+    téléchargements. Le processus parent consigne le message "scoreboard is
+    full" lorsque cela se produit ; vous devez alors augmenter <directive
+    module="mpm_common">ServerLimit</directive>.</p>
+
+    <p>Un processus enfant ne s’impose pas de limite lors de sa purge. Une
+    connexion qui est en train d’écrire une réponse, ou qui attend une
+    entrée/sortie pour un module qui le gère de manière asynchrone, est
+    maintenue jusqu’à ce qu’elle doit terminée ou que le délai <directive
+    module="mpm_common">Timeout</directive> configuré expire ; un redémarrage en
+    douceur peut donc durer aussi longtemps qu’une telle connexion.</p>
+</section>
+
+<section id="scoreboard"><title>Tableau d’affichage et mod_status</title>
+    <p>Une connexion n’est pas liée à un thread et les emplacements par thread
+    du tableau d’affichage représentent les threads de travail. Un thread de
+    travail indique la connexion qu’il traite par son emplacement et libère ce
+    dernier lorsqu’il en a fini avec lui ; une connexion en attente
+    (persistante, complètement d’écriture, fermeture avec délai, attente d’une
+    entrée/sortie) n’occupe pas de slot. Dans <module>mod_status</module>, les
+    nombres de « travailleurs » actifs et inactifs représentent donc les threads
+    de travail, comme ils le font pour les autres MPMs threadés.</p>
+</section>
+
+<section id="limitations"><title>Plateformes et limitations</title>
+    <p><module>motorz</module> s’exécute sur les plateformes de style Unix dont
+    l’APR prend en charge les threads et qui peuvent utiliser un ensemble de
+    descripteurs d'événements (pollset) thread-safe (kqueue, event ports ou
+    epoll). Il n’est pas disponible sous Windows, NetWare ou OS/2.</p>
+    <ul>
+      <li>La directive <directive
+      module="mpm_common">ThreadStackSize</directive> est ignorée (un
+      avertissement est consigné) : les threads de travail proviennent d’un
+      ensemble de threads de l’APR pour lesquels la définition de la taille de
+      pile n’est pas autorisée.</li>
+      <li>Il n’y a pas de mutex accept. Les sockets d’écoute sont non bloquants
+      et sondés ; ainsi, le thread sondeur qui les possède dans chaque processus
+      enfant se réveille à chaque nouvelle connexion. Un réglage <code>Mutex
+      accept</code> est accepté, mais n’a aucun effet.</li>
+      <li>Il n’y a pas de contrôles <directive
+      module="mpm_common">MinSpareThreads</directive>, <directive
+      module="mpm_common">MaxSpareThreads</directive> ou <directive
+      module="mpm_common">MaxRequestWorkers</directive>, comme décrit ci-avant.</li>
+    </ul>
+</section>
+
+<section id="admission-control"><title>Contrôle d’admission</title>
+    <p>Pour qu’un processus enfant reste fiable en cas de surcharge,
+    <module>motorz</module> applique une pression en retour (backpressure) à
+    l’écouteur. Le thread sondeur qui possède les sockets d’écoute les enlève de
+    son domaine de sondage et arrête d’accepter, et les réajoute lorsqu’il y a à
+    nouveau de la place, dans deux situations :</p>
+    <ul>
+      <li>le pool de workers est saturé — si l’on en juge par le nombre de
+      threads inactifs, en attente et actifs — avec un mécanisme d’hystérésis
+      visant à éviter des activations et désactivations intempestives des
+      écouteurs ;</li>
+      <li>L'enfant gère autant de connexions que le permet la directive
+      <directive>AsyncRequestWorkerFactor</directive>. Les connexions inactives
+      en mode « keep-alive », en attente d'opérations d'E/S ou en cours
+      d'écriture d'une réponse, n'utilisent aucun thread de travail ; le pool de
+      threads de travail ne peut donc pas, à lui seul, les limiter.</li>
+    </ul>
+    <p>Les connexions qui ne sont pas acceptées patientent dans la file
+    d'attente d'écoute (voir <directive
+    module="mpm_common">ListenBacklog</directive>). D'autres formes
+    d'utilisation de la mémoire, comme la lecture d'une requête volumineuse, ne
+    sont pas limitées par ce mécanisme.</p>
+
+    <note><title>ThreadsPerChild et contrôle d’admission</title>
+    <p>Ètant donné que la marque des « basses eaux » du contrôle d’admission est
+    une fraction de la valeur de la directive <directive
+    module="mpm_common">ThreadsPerChild</directive>, une très petite valeur pour
+    cette dernière (en particulier <code>ThreadsPerChild 1</code>) fait que les
+    écouteurs ne sont réactivés que lorsque la file d’attente de travaux est
+    totalement vide, ce qui dégrade sévèrement le débit. Une valeur d’au moins 4
+    pour <code>ThreadsPerChild</code> est fortement recommandée ; si cette
+    valeur est égale à 1, le serveur consigne un avertissement.</p>
+    </note>
+</section>
+
+<section id="relationship"><title>Liens de parenté avec les autres MPMs</title>
+    <p><module>motorz</module> utilise prefork pour la gestion des processus et
+    un pool de threads de travail APR, avec des threads sondeurs qui
+    répartissent le travail au sein du pool de threads de travail. Cette
+    approche est différente de la conception écouteur,thread de travail/fdqueue
+    du MPM <module>event</module> dans laquelle les threads de travail réarment
+    eux-mêmes un domaine de sondage partagé et sûr en ce qui concerne les
+    threads.</p>
+
+    <p>La charge de travail détermine si l’ajout de threads sondeurs peut aider.
+    Si les threads de travail constituent le goulot d’étranglement du
+    CPU#8212;c’est en général le cas pour le traitement réel des
+    requêtes#8212;les threads sondeurs ne sont pas le facteur de limitation et
+    une valeur de la directive <directive>PollersPerChild</directive> au delà
+    de 1 ou 2 sera de peu d’effet. La conception à plusieurs threads sondeurs
+    supprime le plafond <em>structurel</em> de la conception à thread sondeur
+    unique, mais le débit par hôte reste tout de même gouverné par le CPU de
+    travail.</p>
+
+    <note><title>Pas de modification dynamique du nombre de
+    processus</title>
+    <p>À la différence des MPMs <module>worker</module> et
+    <module>event</module>, <module>motorz</module> ne modifie pas le nombre de
+    processus enfants avec la charge. L’ensemble des processus est fixé à
+    <directive module="mpm_common">StartServers</directive>. <directive
+    module="mpm_common">ServerLimit</directive> ne définit que le nombre
+    d’emplacements de processus, y compris ceux occupés par d’anciens processus
+    enfant qui terminent une connexion après un redémarrage en douceur ; sa
+    valeur par défaut est la plus grande valeur entre 16 et deux fois la valeur
+    de <directive module="mpm_common">StartServers</directive> et, comme la
+    directive <directive module="mpm_common">ThreadLimit</directive>, ne peut
+    pas être modifiée au cours d’un redémarrage. Il n’y a pas de contrôles du
+    style <directive module="mpm_common">MinSpareThreads</directive>, <directive
+    module="mpm_common">MaxSpareThreads</directive> ou <directive
+    module="mpm_common">MaxRequestWorkers</directive>. Il est possible de
+    définir le parallélisme du traitement avec la directive <directive
+    module="mpm_common">ThreadsPerChild</directive> (et, si le processus de
+    sondage sature, avec la directive
+    <directive>PollersPerChild</directive>).</p>
+    </note>
+</section>
+
+<directivesynopsis location="mpm_common"><name>CoreDumpDirectory</name>
+</directivesynopsis>
+<directivesynopsis location="mpm_common"><name>EnableExceptionHook</name>
+</directivesynopsis>
+<directivesynopsis location="mpm_common"><name>GracefulShutdownTimeout</name>
+</directivesynopsis>
+<directivesynopsis location="mod_unixd"><name>Group</name>
+</directivesynopsis>
+<directivesynopsis location="mpm_common"><name>Listen</name>
+</directivesynopsis>
+<directivesynopsis location="mpm_common"><name>ListenBacklog</name>
+</directivesynopsis>
+<directivesynopsis location="mpm_common"><name>MaxConnectionsPerChild</name>
+</directivesynopsis>
+<directivesynopsis location="mpm_common"><name>MaxMemFree</name>
+</directivesynopsis>
+<directivesynopsis location="mpm_common"><name>PidFile</name>
+</directivesynopsis>
+<directivesynopsis location="mpm_common"><name>ScoreBoardFile</name>
+</directivesynopsis>
+<directivesynopsis location="mpm_common"><name>ServerLimit</name>
+</directivesynopsis>
+<directivesynopsis location="mpm_common"><name>SendBufferSize</name>
+</directivesynopsis>
+<directivesynopsis location="mpm_common"><name>StartServers</name>
+</directivesynopsis>
+<directivesynopsis location="mpm_common"><name>ThreadLimit</name>
+</directivesynopsis>
+<directivesynopsis location="mpm_common"><name>ThreadsPerChild</name>
+</directivesynopsis>
+<directivesynopsis location="mod_unixd"><name>User</name>
+</directivesynopsis>
+
+ <directivesynopsis>
+<name>AsyncRequestWorkerFactor</name>
+<description>Limiter les connexions simultanées par processus</description>
+<syntax>AsyncRequestWorkerFactor <var>factor</var></syntax>
+<default>AsyncRequestWorkerFactor 2</default>
+<contextlist><context>server config</context></contextlist>
+<modulelist><module>motorz</module></modulelist>
+
+<usage>
+    <p>Cette directive est basée sur le même concept que le MPM
+    <module>event</module>. Un <strong>processus</strong> n’accepte de nouvelles
+    connexions que si le nombre de connexions qu’il gère, sans compter celles en
+    cours de fermeture différée, est inférieur à :</p>
+
+    <p class="indent"><strong>
+        <directive module="mpm_common">ThreadsPerChild</directive> +
+        (<directive>AsyncRequestWorkerFactor</directive> *
+        <var>nombre de threads de travail inactifs</var>)
+    </strong></p>
+
+    <p>La plupart des connexions que gère un processus enfant sont normalement
+    inactives et n’utilisent pas de thread de travail ; c’est pourquoi la limite
+    est plus grande que le nombre de threads. Les valeurs inférieures à 1 sont
+    réajustées à 1.</p>
+</usage>
+</directivesynopsis>
+
+<directivesynopsis>
+<name>PollersPerChild</name>
+<description>Nombre de threads sondeurs par processus enfant</description>
+<syntax>PollersPerChild <var>number</var></syntax>
+<default>PollersPerChild 0</default>
+<contextlist><context>server config</context></contextlist>
+<modulelist><module>motorz</module></modulelist>
+
+<usage>
+    <p>La directive <directive>PollersPerChild</directive> permet de définir le
+    nombre de threads sondeurs pour chaque processus enfant. Chaque thread
+    sondeur possède ses propres domaine de sondage, sonnerie de chronomètre et
+    liste de recyclage de connexion, et gère une partie des connexions du
+    processus enfant. Comme chaque thread sondeur accepte les connexions de
+    manière indépendante et répartit les évènements d’entrée/sortie et les
+    expirations de délai au sein du jeu de threads de travail, ajouter des
+    threads sondeurs augmente la fréquence à laquelle un seul processus enfant
+    peut gérer ces opérations en parallèle, plutôt que de les sérialiser sur un
+    seul thread sondeur.</p>
+
+    <p>Une valeur de <code>0</code> (la valeur par défaut) signifie que le
+    nombre de threads sondeurs est calculé <em>automatiquement</em> : il est
+    déduit du nombre de CPUs en ligne, plafonné à un maximum codé en dur. Dans
+    tous les cas, le nombre de threads sondeurs est contraint de façon qu’il ne
+    dépasse jamais la valeur de la directive <directive
+    module="mpm_common">ThreadsPerChild</directive> et ne soit jamais inférieur
+    à un.</p>
+
+    <p>Étant donné que la répartition d’évènements est rarement le goulot
+    d’étranglement pour le traitement des requêtes réelles&#8212;il s’agit en
+    général du CPU de travail&#8212;des valeurs au-delà de un ou deux améliorent
+    rarement le débit. Augmenter <directive>PollersPerChild</directive> s’avère
+    principalement utile pour les charges de travail dominées par une rotation
+    très importante des connexions ou un grand nombre de connexions à base
+    d’évènements et inactives, où le processus de sondage/acceptation devient la
+    limite.</p>
+
+    <note><title>Exemple</title>
+    <highlight language="config">
+StartServers       2
+ThreadsPerChild   64
+ThreadLimit       64
+PollersPerChild    2
+    </highlight>
+    </note>
+</usage>
+</directivesynopsis>
+
+</modulesynopsis>
