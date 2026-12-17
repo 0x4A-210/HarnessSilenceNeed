@@ -6,10 +6,10 @@
 - harness: intree ['test/ossfuzz/json_load_dump_fuzzer.cc'] (target `json_load_dump_fuzzer`)
 
 ## 理由
-本次提交为序列化、比较和深拷贝增加递归深度上限，超过上限时返回错误：这是在 harness 调用的 json_dumpb() 上新增的错误通道。表面上与“新增错误通道而 harness 不读取”的隐式 lifecycle 阳性相同。但 json_load_dump_fuzzer 本来就检查 json_dumpb 的返回值并据此释放资源，新的错误返回会被既有检查消化；定额 fuzz 下 dump 的深度检查代码在多个种子中被执行。harness 无需修改，属于隐式 lifecycle 阴性。
+本次提交为序列化（src/dump.c do_dump）、比较与深拷贝（src/value.c json_equal / json_deep_copy）增加递归深度上限（JSON_PARSER_MAX_DEPTH = 2048），超限时返回错误。表面上与“新增错误通道而 harness 不读取”的隐式 lifecycle 阳性相似。但检查 json_load_dump_fuzzer.cc 可见：① 该 harness 调用的是 json_dumps()（检查 out != NULL 后 free）与 json_dump_callback()（忽略返回值），随后无条件调用 json_decref(jobj) 释放资源，并不存在未释放泄露；② harness 通过 json_loadb() 构造对象，而 parse_value() 在解析期已强制深度不超过 JSON_PARSER_MAX_DEPTH，导致经 json_loadb() 解析出的树最大深度 <= 2047，do_dump() 第 225 行超限分支在既有入口契约下结构性不可达；③ src/value.c 中的 json_equal()/json_deep_copy() 属于 harness 本来不使用的入口（D7c）。因此 harness 无需修改，属于隐式 lifecycle 阴性。
 
 ## Rationale
-This commit adds a recursion-depth limit to serialisation, comparison and deep copy, returning an error beyond the limit: a new error channel on json_dumpb(), which the harness calls. On the surface this matches a silent lifecycle positive (a new error channel the harness never reads). But json_load_dump_fuzzer already checks json_dumpb's return value and releases resources accordingly, so the new error return is absorbed by existing checks; under the fuzz budget the depth check in dump runs in several seeds. No harness update needed: silent lifecycle negative.
+This commit adds a recursion-depth limit (JSON_PARSER_MAX_DEPTH = 2048) to serialisation (do_dump in src/dump.c), comparison, and deep copy (json_equal / json_deep_copy in src/value.c), returning an error beyond the limit. On the surface this matches a silent lifecycle positive (a new error channel the harness never reads). However, json_load_dump_fuzzer.cc calls json_dumps() (checking out != NULL before free()) and json_dump_callback() (ignoring its return value), and always frees jobj unconditionally via json_decref(jobj), avoiding leaks. Moreover, because json_loadb() enforces JSON_PARSER_MAX_DEPTH during parsing, any parsed json_t tree has depth <= 2047, making the depth >= 2048 bailout at do_dump line 225 unreachable through json_loadb() (explaining patch_cov = 0.042), while json_equal() and json_deep_copy() are unused entry points under D7c. No harness update needed: silent lifecycle negative.
 
 ## Verification summary
 ```json
