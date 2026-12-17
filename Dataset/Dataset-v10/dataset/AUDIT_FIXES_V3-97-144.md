@@ -29,7 +29,7 @@
 
 ## 2. 元数据 / 证据修正
 
-- **V3-97**：`M_parent` 按上游 commit 校验改为 `1e053c698b7ff8f7b4cc3c7c6e9945b72c3d5286`（原 label/experiments 里的 `6a8b5bc4…` 是错误值）；`uniqueness.patch_id` 填为真实 `git patch-id --stable` 值 `093318f61a1c5caf5b16df7dca1e2839b8a90fa4`；`discovery_route` 由非枚举值 `manual_analysis` 改为 `head_audit`；`event_key.harness` 改为实际 harness 路径；删除 H=null 时残留的 `H/H_symbols_in_diff`；`coverage_data.delta_h` 指向实际存在的 `verification/counterfactual_fix.diff` 并补齐该补丁文件（对 harness 增加两个 setter 调用，patch dry-run 通过）；修正 NOTES 顶部错误的 `REAL-13`、harness、gt、fix H 信息。**`event_key.gap_signature` 仍为 `sha256:TBD`**：该字段的生成公式未知，且 V3-97 主标签/gap 待定，留待重标时重算。
+- **V3-97**：`M_parent` 按上游 commit 校验改为 `1e053c698b7ff8f7b4cc3c7c6e9945b72c3d5286`（原 label/experiments 里的 `6a8b5bc4…` 是错误值）；`uniqueness.patch_id` 填为真实 `git patch-id --stable` 值 `093318f61a1c5caf5b16df7dca1e2839b8a90fa4`；`discovery_route` 由非枚举值 `manual_analysis` 改为 `head_audit`；`event_key.harness` 改为实际 harness 路径；删除 H=null 时残留的 `H/H_symbols_in_diff`；`coverage_data.delta_h` 指向实际存在的 `verification/counterfactual_fix.diff` 并补齐该补丁文件（对 harness 增加两个 setter 调用，patch dry-run 通过）；修正 NOTES 顶部错误的 `REAL-13`、harness、gt、fix H 信息。`event_key.gap_signature` 当时为 `sha256:TBD`（生成公式未知，且 V3-97 主标签/gap 待定）；2026-12-17 二轮重标为 api 后已按公式 `sha256(json.dumps(blockers + [harness], sort_keys=True))` 重算补齐（见 §3）。
 - **V3-99**：evidence/rationale/NOTES 的回放命中数由过期的 `31892/10704` 改为 verification 实际记录的 `33668/11589`。
 - **V3-101**：evidence/rationale 不再声称全部 9 行被语料覆盖；改为如实记录 replay 覆盖 8/9、line 2296 回放 0 次 / fuzz seed 1 命中 1 次。
 - **V3-104**：rationale/NOTES 的"隐式 state 阴性"改为与实际类型一致的 `input_format`。
