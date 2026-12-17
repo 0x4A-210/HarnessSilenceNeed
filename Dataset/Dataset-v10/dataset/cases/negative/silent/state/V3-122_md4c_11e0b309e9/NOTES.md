@@ -6,10 +6,10 @@
 - harness: intree ['test/fuzzers/fuzz-mdhtml.c'] (target `fuzz-mdhtml`)
 
 ## 理由
-本次提交（md_analyze_line: 用 memchr 查找行尾）修改 md4c 的 src/md4c.c。改动落在 markdown 解析/渲染的常规路径上：fuzz-mdhtml 只把输入字节与固定配置交给公开入口，按既有契约消费输出，不依赖被改动的内部状态；固定种子语料回放中这些行被反复求值（见 evidence），随机 fuzz 在多个种子下同样覆盖。本次改动为 MD_CTX 增加行尾扫描缓存状态并重写扫描路径，属于内部状态（state）变化；harness 无需修改，属于隐式 state 阴性。
+本次提交（md_analyze_line: 用 memchr 查找行尾）修改 md4c 的 src/md4c.c。改动落在 markdown 解析/渲染的常规路径上：fuzz-mdhtml 把输入前 8 字节解释为 parser_flags/renderer_flags（test/fuzzers/fuzz-mdhtml.c:20-25），其余字节交给公开入口 md_html()（line 29）并按既有契约消费输出，不依赖被改动的内部状态；固定种子语料回放中这些行被反复求值（见 evidence），随机 fuzz 在多个种子下同样覆盖。本次改动为 MD_CTX 增加行尾扫描缓存状态并重写扫描路径，属于内部状态（state）变化；harness 无需修改，属于隐式 state 阴性。
 
 ## Rationale
-This commit (md_analyze_line: Use memchr to find the end of line) changes md4c's src/md4c.c. The change lies on the ordinary markdown parse/render path: fuzz-mdhtml only hands input bytes and a fixed configuration to the public entry points and consumes the output per the existing contract, without depending on the internal state that was changed; the selected lines are evaluated repeatedly on the fixed seed corpus (see evidence) and random fuzzing reaches them in multiple seeds. The change adds line-end scan cache state to MD_CTX and rewrites the scan path, an internal-state (state) change. No harness change is needed: a silent state negative.
+This commit (md_analyze_line: Use memchr to find the end of line) changes md4c's src/md4c.c. The change lies on the ordinary markdown parse/render path: fuzz-mdhtml interprets the first 8 bytes as parser_flags/renderer_flags (test/fuzzers/fuzz-mdhtml.c:20-25) and hands the remaining bytes to the public entry md_html() (line 29), consuming the output per the existing contract, without depending on the internal state that was changed; the selected lines are evaluated repeatedly on the fixed seed corpus (see evidence) and random fuzzing reaches them in multiple seeds. The change adds line-end scan cache state to MD_CTX and rewrites the scan path, an internal-state (state) change. No harness change is needed: a silent state negative.
 
 ## Verification summary
 ```json

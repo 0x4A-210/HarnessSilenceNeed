@@ -6,10 +6,10 @@
 - harness: intree ['test/fuzzers/fuzz-mdhtml.c'] (target `fuzz-mdhtml`)
 
 ## 理由
-本次提交（保留 permissive autolink URL 尾部中的标点）修改 md4c 的 src/md4c.c。改动落在 markdown 解析/渲染的常规路径上：fuzz-mdhtml 只把输入字节与固定配置交给公开入口，按既有契约消费输出，不依赖被改动的内部状态；固定种子语料回放中这些行被反复求值（见 evidence），随机 fuzz 在多个种子下同样覆盖。本次改动只调整 permissive autolink URL 尾部的标点保留规则，属于可接受输入语法（input_format）变化，未改任何 API 签名或内部状态；harness 无需修改，属于隐式 input_format 阴性。
+本次提交（保留 permissive autolink URL 尾部中的标点）修改 md4c 的 src/md4c.c。改动落在 markdown 解析/渲染的常规路径上：fuzz-mdhtml 把输入前 8 字节解释为 parser_flags/renderer_flags（test/fuzzers/fuzz-mdhtml.c:20-25），其余字节交给公开入口 md_html()（line 29）并按既有契约消费输出，不依赖被改动的内部状态；固定种子语料回放中这些行被反复求值（见 evidence），随机 fuzz 在多个种子下同样覆盖。本次改动只调整 permissive autolink URL 尾部的标点保留规则，属于可接受输入语法（input_format）变化，未改任何 API 签名或内部状态；harness 无需修改，属于隐式 input_format 阴性。
 
 ## Rationale
-This commit (Preserve punctuation in permissive autolink URL tails) changes md4c's src/md4c.c. The change lies on the ordinary markdown parse/render path: fuzz-mdhtml only hands input bytes and a fixed configuration to the public entry points and consumes the output per the existing contract, without depending on the internal state that was changed; the selected lines are evaluated repeatedly on the fixed seed corpus (see evidence) and random fuzzing reaches them in multiple seeds. The change only adjusts punctuation preservation in permissive autolink URL tails, an accepted-input-syntax (input_format) change with no API or state change. No harness change is needed: a silent input_format negative.
+This commit (Preserve punctuation in permissive autolink URL tails) changes md4c's src/md4c.c. The change lies on the ordinary markdown parse/render path: fuzz-mdhtml interprets the first 8 bytes as parser_flags/renderer_flags (test/fuzzers/fuzz-mdhtml.c:20-25) and hands the remaining bytes to the public entry md_html() (line 29), consuming the output per the existing contract, without depending on the internal state that was changed; the selected lines are evaluated repeatedly on the fixed seed corpus (see evidence) and random fuzzing reaches them in multiple seeds. The change only adjusts punctuation preservation in permissive autolink URL tails, an accepted-input-syntax (input_format) change with no API or state change. No harness change is needed: a silent input_format negative.
 
 ## Verification summary
 ```json
