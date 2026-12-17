@@ -9,7 +9,7 @@ import yaml
 
 from scheme_v9 import runner
 from scheme_v9.evaluation.report import evaluate_run
-from scheme_v9.llm.attribution.combine import combine
+from scheme_v9.evaluation.metrics import maintenance_matrix, maintenance_metrics
 from scheme_v9.llm.attribution.pipeline import protocol_hashes
 from scheme_v9.util import PROJECT_ROOT, digest, load_config, read_json, write_json
 
@@ -42,14 +42,15 @@ def test_config_does_not_enable_other_pipelines(tmp_path, setting, value):
         load_config(path)
 
 
-def test_local_batch_and_evaluation_need_no_labels_during_inference(make_input, tmp_path, monkeypatch):
+@pytest.mark.parametrize('legacy', [False, True])
+def test_local_batch_and_evaluation_need_no_labels_during_inference(make_input, tmp_path, monkeypatch, legacy):
     workspace = tmp_path / "standalone/workspace"
     workspace.mkdir(parents=True)
     labels, results = [], {}
-    for label, origin, maintenance, temporal in [
-        ("positive", True, "needs_update", "introduced"),
-        ("positive", False, "needs_update", "unknown"),
-        ("negative", None, "unknown", "unknown"),
+    for label, maintenance in [
+        ("positive", "needs_update"),
+        ("positive", "needs_update"),
+        ("negative", "unknown"),
     ]:
         fixture = make_input("int f(){return 1;}\n", "int f(){return 2;}\n")
         sid = read_json(fixture / "case.json")["id"]
@@ -57,11 +58,12 @@ def test_local_batch_and_evaluation_need_no_labels_during_inference(make_input, 
         destination.parent.mkdir(exist_ok=True)
         fixture.rename(destination)
         labels.append({"sample_id": sid, "original_id": sid, "project": "synthetic",
-            "label_data": {"label": label, "degradation_type": "api", "need_visibility": "explicit",
-                           "introduced_by_this_change": origin}})
+            "label_data": {"label": label, "degradation_type": "api", "need_visibility": "explicit"}})
         results[sid] = {"sample_id": sid, "maintenance_verdict": maintenance,
-            "verdict": maintenance, "attribution_status": temporal,
-            **combine({"verdict": maintenance}, {"status": temporal})}
+            "verdict": maintenance, "maintenance_alarm": maintenance == "needs_update"}
+
+        if legacy:
+            results[sid].update(attribution_status='unknown', joint_alarm=False, joint_origin='unknown')
 
     def mock_analysis(source, output, config):
         assert not (workspace / "private").exists()
@@ -80,11 +82,12 @@ def test_local_batch_and_evaluation_need_no_labels_during_inference(make_input, 
     report = tmp_path / "standalone/reports/results.md"
     result = evaluate_run(workspace, run, report)
     assert result["metrics"]["maintenance"]["accuracy"] == 1
-    assert result["metrics"]["temporal"]["accuracy"] == 0.5
-    assert result["metrics"]["temporal"]["unresolved_preexisting"] == 1
+    assert set(result["metrics"]) == {"maintenance", "maintenance_resolution"}
+    assert "时间判断" not in report.read_text()
+    assert read_json(run / "evaluation/matrix.json")["合计"]["阳-显"]["detected"] == 2
     assert result["metrics"]["maintenance_resolution"]["strict_decision_accuracy"] == 2 / 3
     for label in labels:
-        assert report.read_text().count("[" + label["original_id"] + "]") == 3
+        assert report.read_text().count("[" + label["original_id"] + "]") == 1
     with pytest.raises(FileExistsError):
         runner.run_batch(workspace, run, config, progress=None)
     (run / "predictions.json").write_text("[]")
@@ -100,3 +103,24 @@ def test_retry_rule_ignores_semantic_unknown_and_policy_refusal(tmp_path):
     assert runner.retry_reason(result("Model timeout"), tmp_path)
     (tmp_path / "events.jsonl").write_text(json.dumps({"error": "content_policy_violation"}))
     assert runner.retry_reason(result("Model timeout"), tmp_path) is None
+
+
+def test_maintenance_metrics_distinguish_alarm_from_decision():
+    rows = [
+        {"truth": truth, "degradation_type": "api", "need_visibility": visibility,
+         "maintenance_verdict": verdict, "maintenance_alarm": verdict == "needs_update"}
+        for truth, visibility, verdict in [
+            ("positive", "explicit", "needs_update"),
+            ("positive", "silent", "unknown"),
+            ("negative", "explicit", "needs_update"),
+            ("negative", "silent", "satisfied_in_scope"),
+        ]
+    ]
+    scores = maintenance_metrics(rows)
+    assert [scores["maintenance"][k] for k in ("tp", "fp", "tn", "fn")] == [1, 1, 1, 1]
+    assert scores["maintenance_resolution"]["decided_rate"] == 0.75
+    assert scores["maintenance_resolution"]["decided_accuracy"] == 2 / 3
+    matrix = maintenance_matrix(rows)
+    assert matrix["api"]["阳-隐"] == {"total": 1, "detected": 0}
+    assert matrix["合计"]["阴-显"]["false_alarms"] == 1
+    assert matrix["合计"]["阴-隐"]["no_alarm"] == 1

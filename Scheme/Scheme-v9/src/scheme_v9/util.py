@@ -49,7 +49,7 @@ def _merge(base, override):
     return result
 
 
-ENGINES = ("obligation_ledger_dual", "cascade_session")
+ENGINES = ("obligation_ledger", "obligation_ledger_dual", "cascade_session")
 PROVIDERS = ("anthropic_api", "openai_api")
 
 

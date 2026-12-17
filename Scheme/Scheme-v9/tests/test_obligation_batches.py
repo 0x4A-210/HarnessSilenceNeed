@@ -2,7 +2,6 @@ from copy import deepcopy
 import pytest
 from scheme_v9.llm.evidence_locations import EvidenceStore, location_schema
 from scheme_v9.llm.obligation_packets import plan_packets, encode_prompt, intervals_complete
-from scheme_v9.llm.attribution.verify import _grounded
 from scheme_v9.llm.attribution.head import Head, aggregate
 from scheme_v9.llm.schema import QUOTES, validate_schema
 from scheme_v9.util import digest
@@ -40,36 +39,24 @@ def test_modified_content_cannot_reuse_old_hash():
     with pytest.raises(ValueError, match='hash_mismatch'):
         store.resolve(loc(uid), [view])
 
-def test_cross_version_citation_reports_pointer_and_actual_side():
-    store = EvidenceStore({'evidence': [page('old_contract();\n', kind='before_source', change_ids=['g1'])]})
+def test_source_cannot_be_cited_as_harness():
+    store = EvidenceStore({'evidence': [page('contract_call();\n', kind='source')]})
     uid = next(iter(store.units))
-    raw = {'claims': [{'change_ids': ['g1'], 'after': {'source_evidence': [loc(uid)]}}]}
+    raw = {'blockers': [{'harness_evidence': [loc(uid)]}]}
     result, _, errors, _ = store.materialize(raw, [store.view(uid)])
-    assert errors[0]['pointer'] == '/claims/0/after/source_evidence/0'
-    assert 'expected=after_source:actual=before_source' in errors[0]['reason']
-    assert result['claims'][0]['after']['source_evidence'][0]['evidence_id'].startswith('INVALID:')
-
-def test_cross_change_dependency_requires_grounded_primary_contract():
-    store = EvidenceStore({'evidence': [page('release_pending_comment();\n', kind='before_source', uid='primary', change_ids=['g2']), page('produce_parser_error();\n', kind='before_source', uid='dependency', change_ids=['g1'])]})
-    a, b = list(store.units)
-    views = [store.view(a), store.view(b)]
-    qa, ba = store.resolve(loc(a), views)
-    qb, bb = store.resolve(loc(b, role='dependency', dependency_reason='The error producer reaches the cleanup contract through the same parser.'), views)
-    blocks = {ba['evidence_id']: ba, bb['evidence_id']: bb}
-    assert _grounded([qa, qb], blocks, 'before_source', {'g2'})
-    assert not _grounded([qb], blocks, 'before_source', {'g2'})
-    bb['citation_role'] = 'primary'
-    assert not _grounded([qa, qb], blocks, 'before_source', {'g2'})
+    assert errors[0]['pointer'] == '/blockers/0/harness_evidence/0'
+    assert 'expected=harness:actual=source' in errors[0]['reason']
+    assert result['blockers'][0]['harness_evidence'][0]['evidence_id'].startswith('INVALID:')
 
 def test_wrong_id_relocation_is_unique_and_side_specific():
-    store = EvidenceStore({'evidence': [page('unrelated_function();\n', uid='wrong', kind='before_source'), page('scrub_message(pkt, env);\n', uid='right', kind='before_source'), page('scrub_message(pkt, env);\n', uid='right', kind='after_source')]})
-    found = store.locate_legacy({'evidence_id': 'before_source-wrong-0', 'quote': 'scrub_message(pkt, env);'}, 'before_source')
+    store = EvidenceStore({'evidence': [page('unrelated_function();\n', uid='wrong', kind='source'), page('scrub_message(pkt, env);\n', uid='right', kind='source'), page('scrub_message(pkt, env);\n', uid='right', kind='harness')]})
+    found = store.locate_legacy({'evidence_id': 'source-wrong-0', 'quote': 'scrub_message(pkt, env);'}, 'source')
     assert store.units[found['unit_id']]['original_unit_id'] == 'right'
-    assert store.units[found['unit_id']]['kind'] == 'before_source'
+    assert store.units[found['unit_id']]['kind'] == 'source'
 
 def test_lossless_large_unit_partition_respects_serialized_cap():
     code = 'int body() {\n' + '    meaningful_call(12345);\n' * 9000 + '}\n'
-    store = EvidenceStore({'evidence': [page(code, kind='before_source', change_ids=['g1']), page(code.replace('12345', '54321'), kind='after_source', change_ids=['g1']), page('harness_entry();\n')]})
+    store = EvidenceStore({'evidence': [page(code, kind='source', change_ids=['g1']), page(code.replace('12345', '54321'), uid='other', kind='source', change_ids=['g1']), page('harness_entry();\n')]})
     instructions = 'Only the supplied evidence.' * 20
     batches = plan_packets(store, {'target': 'test', 'selected_change_ids': ['g1']}, instructions, max_chars=15000)
     assert len(batches) > 2
@@ -90,16 +77,16 @@ def test_dependency_explanation_and_integer_types_are_enforced():
     with pytest.raises(ValueError, match='integer'):
         validate_schema([loc(uid, 1.5)], location_schema(QUOTES))
 
-def test_unresolved_new_candidate_prevents_preexisting_but_not_verified_introduced():
-    assert aggregate(True, [{'status': 'preexisting'}, {'status': 'unknown'}], False) == 'unknown'
-    assert aggregate(True, [{'status': 'introduced'}, {'status': 'unknown'}], False) == 'introduced'
-    assert aggregate(False, [], False) == 'unknown'
-    assert aggregate(False, [], True) == 'satisfied_in_scope'
+def test_established_obligation_suffices_even_with_an_unresolved_candidate():
+    assert aggregate([{'status': 'unknown'}], True) == 'unknown'
+    assert aggregate([{'status': 'needs_update'}, {'status': 'unknown'}], False) == 'needs_update'
+    assert aggregate([], False) == 'unknown'
+    assert aggregate([], True) == 'satisfied_in_scope'
 
 def test_citation_repair_cannot_rewrite_valid_fields(tmp_path):
     store = EvidenceStore({'evidence': [page('contract_call();\n')]})
     uid = next(iter(store.units))
-    raw = {'claims': [{'claim_id': 'frozen', 'harness_evidence': [loc('wrong'), loc(uid)]}]}
+    raw = {'blockers': [{'id': 'frozen', 'harness_evidence': [loc('wrong'), loc(uid)]}]}
     original = deepcopy(raw)
 
     class Client:
@@ -108,10 +95,10 @@ def test_citation_repair_cannot_rewrite_valid_fields(tmp_path):
             self.calls = []
 
         def infer(self, prompt, schema, output):
-            return {'repairs': [{'pointer': '/claims/0/harness_evidence/0', 'replacement': loc(uid)}]}
-    h = Head(None, tmp_path / 'head', {'whole_budget': {}, 'llm': {}}, True, Client)
+            return {'repairs': [{'pointer': '/blockers/0/harness_evidence/0', 'replacement': loc(uid)}]}
+    h = Head(None, tmp_path / 'head', {'whole_budget': {}, 'llm': {}}, Client)
     repaired = h.repair(raw, store, {'evidence': [store.view(uid)]}, tmp_path / 'head/stage')
     assert raw == original
-    assert repaired['claims'][0]['claim_id'] == 'frozen'
-    assert repaired['claims'][0]['harness_evidence'][1] == raw['claims'][0]['harness_evidence'][1]
+    assert repaired['blockers'][0]['id'] == 'frozen'
+    assert repaired['blockers'][0]['harness_evidence'][1] == raw['blockers'][0]['harness_evidence'][1]
     assert not store.materialize(repaired, [store.view(uid)])[2]

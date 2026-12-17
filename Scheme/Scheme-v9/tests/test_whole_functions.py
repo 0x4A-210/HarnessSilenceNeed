@@ -1,8 +1,6 @@
 from scheme_v9.budget import Budget
 from scheme_v9.context.reader import Reader, load_case
 from scheme_v9.llm.whole_functions import WholeFunctionBuilder, unit_errors
-from scheme_v9.llm.attribution.retrieval import initial_packet
-from scheme_v9.llm.attribution.paired_source import pair_packet
 
 def builder(root, limit=200000):
     b = WholeFunctionBuilder(Reader(load_case(root), Budget({'max_lines': 10000})), {})
@@ -36,34 +34,9 @@ def test_unit_that_does_not_fit_is_pending_without_head_tail_partial(make_input)
     b.symbol('feature', 'return_contract', 'retry complete body')
     assert not unit_errors(b.enrich_packet({}))
 
-def test_changed_function_preimage_keeps_middle_and_correct_side(make_input):
-    before = 'int feature() {\n' + '  int x=0;\n' * 650 + '  old_requirement();\n' + '  x++;\n' * 400 + '}\n'
-    after = before.replace('old_requirement', 'new_requirement')
-    root = make_input(before, after)
-    case = load_case(root)
-    p, b = initial_packet(case, {'llm': {'balanced_packet_chars': 200000}}, Budget({'max_lines': 10000}))
-    paired = pair_packet(b, p)
-    assert not paired['preimage_errors']
-    old = ''.join((e['text'] for e in paired['evidence'] if e['kind'] == 'before_source' and '-whole-' in e['evidence_id']))
-    new = ''.join((e['text'] for e in paired['evidence'] if e['kind'] == 'after_source' and '-whole-' in e['evidence_id']))
-    assert 'old_requirement();' in old and 'new_requirement();' not in old
-    assert 'new_requirement();' in new and 'old_requirement();' not in new
-    assert old.count('x++;') == 400
-
 def test_qualified_operator_returns_whole_body(make_input):
     code = 'struct Value {\n bool operator==(const Value &x) const {\n' + '  check();\n' * 700 + '  return value == x.value;\n }\n};\n'
     b = builder(make_input('', code, filename='lib.hpp'))
     b.symbol('Value::operator==', 'return_contract', 'check actual equality')
     assert any((u['unit_kind'] == 'function' and u['end'] - u['start'] > 700 and u['complete'] for u in b.units.values()))
     assert not unit_errors(b.enrich_packet({}))
-
-def test_added_function_absence_is_verified_in_preimage_file(make_input):
-    root = make_input('int feature(){return 1;}\n', 'int feature(){return 1;}\nint new_api(){return 2;}\n')
-    from scheme_v9.llm.diff_pages import install_pages
-    b = builder(root)
-    p = install_pages(b)
-    b.symbol('new_api', 'return_contract', 'new function contract')
-    p = b.enrich_packet(p)
-    paired = pair_packet(b, p)
-    assert not paired['preimage_errors']
-    assert any(('no function definition named new_api' in e['text'] for e in paired['evidence'] if e['kind'] == 'before_source'))

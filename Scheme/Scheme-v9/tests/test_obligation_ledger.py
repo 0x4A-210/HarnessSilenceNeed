@@ -6,8 +6,6 @@ from scheme_v9.util import PROJECT_ROOT, load_config
 from scheme_v9.llm.evidence_locations import EvidenceStore
 from scheme_v9.llm.obligation_ledger import check_registry, verified_facts, dossier, focused_ids
 from scheme_v9.llm.obligation_packets import encode_prompt
-from scheme_v9.llm.attribution.preimage import parse_file_patches, reverse_file
-from scheme_v9.llm.attribution.patch_alignment import align_patch
 from scheme_v9.llm.attribution.necessity_proof import verify_gate
 from scheme_v9.llm.attribution.pipeline import LedgerHead, analyze_ledger
 from test_obligation_batches import page, loc
@@ -49,10 +47,10 @@ def test_grounded_keep_and_refutation_are_distinct_from_absence_of_evidence():
     assert verify_gate(raw, store, request, 'one')['decision'] == 'uncertain'
 
 def test_joined_dossier_supplies_originals_from_both_continuations():
-    store = EvidenceStore({'evidence': [page('before_condition();\n', kind='before_source', uid='p', change_ids=['g1']), page('after_condition();\n', kind='after_source', uid='p', change_ids=['g1']), page('old_harness_call();\n', kind='harness', uid='h')]})
+    store = EvidenceStore({'evidence': [page('before_condition();\n', kind='before_source', uid='p', change_ids=['g1']), page('after_condition();\n', kind='source', uid='p', change_ids=['g1']), page('old_harness_call();\n', kind='harness', uid='h')]})
     records = [{'evidence': [loc(uid)]} for uid in store.units]
     request = dossier(store, {'selected_change_ids': ['g1']}, 'instructions', 10000, records)
-    assert {v['kind'] for v in request['evidence']} == {'before_source', 'after_source', 'harness'}
+    assert {v['kind'] for v in request['evidence']} == {'before_source', 'source', 'harness'}
     assert not store.materialize({'records': records}, request['evidence'])[2]
     assert len(encode_prompt('instructions', request)) <= 10000
 
@@ -76,8 +74,8 @@ def test_registry_cannot_drop_duplicate_or_invent_candidates(members):
     with pytest.raises(ValueError, match='partition'):
         check_registry(raw, {'a': {}, 'b': {}})
 
-def test_dependency_closure_recomputes_second_level_and_counterpart():
-    store = EvidenceStore({'evidence': [page('int root() { return helper(); }\n', uid='root', kind='after_source', change_ids=['g1']), page('int helper() { return config_gate(); }\n', uid='helper', kind='after_source'), page('int config_gate() { return 0; }\n', uid='gate', kind='after_source'), page('int config_gate() { return 1; }\n', uid='gate', kind='before_source')]})
+def test_dependency_closure_recomputes_second_level():
+    store = EvidenceStore({'evidence': [page('int root() { return helper(); }\n', uid='root', kind='source', change_ids=['g1']), page('int helper() { return config_gate(); }\n', uid='helper', kind='source'), page('int config_gate() { return 0; }\n', uid='gate', kind='source')]})
     for u in store.units.values():
         u['name'] = {'root': 'root', 'helper': 'helper', 'gate': 'config_gate'}[u['original_unit_id']]
     assert set(focused_ids(store, {'change_ids': ['g1']})) == set(store.units)
@@ -91,31 +89,7 @@ def test_source_coordinates_and_quotes_preserve_formfeed():
     quote, _ = store.resolve(loc(uid, 3, 3), [store.view(uid)])
     assert quote['quote'] == 'int target(){ return 2; }\n'
 
-def patch_fixture():
-    diff = 'diff --git a/a.c b/a.c\n--- a/a.c\n+++ b/a.c\n@@ -2,3 +2,3 @@\n context();\n-old_call();\n+new_call();\n tail();\n'
-    return parse_file_patches(diff)['a.c']
-
-def test_formfeed_reverse_patch_uses_diff_line_coordinates():
-    patch = patch_fixture()
-    post = '\x0c\ncontext();\nnew_call();\ntail();\n'
-    assert reverse_file(post, patch) == '\x0c\ncontext();\nold_call();\ntail();\n'
-
-def test_unambiguous_relocation_roundtrips_and_keeps_untouched_content():
-    patch = patch_fixture()
-    post = 'header\nextra\ncontext();\nnew_call();\ntail();\n'
-    aligned, audit = align_patch(post, patch)
-    assert audit['forward_roundtrip_verified']
-    assert reverse_file(post, aligned) == post.replace('new_call', 'old_call')
-    assert patch.hunks[0].new_start == 2
-
-def test_preimage_rejects_semantic_difference_and_ambiguous_relocation():
-    patch = patch_fixture()
-    with pytest.raises(ValueError):
-        align_patch('header\nextra\ncontext();\nwrong_call();\ntail();\n', patch)
-    with pytest.raises(ValueError, match='not_unique'):
-        align_patch('header\nextra\n' + 'context();\nnew_call();\ntail();\n' * 2, patch)
-
-def test_two_heads_unknown_remains_unknown_and_no_cross_head_disclosure(make_input, tmp_path):
+def test_incomplete_ledger_stays_unknown(make_input, tmp_path):
     from test_balanced import answer
     root = make_input('int feature(){return 1;}\n', 'int feature(){return 2;}\n')
     config = load_config(PROJECT_ROOT / 'configs/default.yaml')
@@ -128,17 +102,17 @@ def test_two_heads_unknown_remains_unknown_and_no_cross_head_disclosure(make_inp
 
         def infer(self, prompt, schema, output):
             p = json.loads(prompt.split('PACKET:\n')[1])
-            if 'claims' in schema['properties']:
-                assert 'PRIVATE_MAINTENANCE' not in prompt
-                return {'summary': 'unknown', 'coverage_complete': False, 'coverage_evidence': [], 'claims': [], 'missing_information': [], 'requested_symbols': [], 'requested_paths': []}
+            assert 'claims' not in schema['properties']
             a = answer()
             a['scope'].update(summary='PRIVATE_MAINTENANCE', all_relevant_changes_assessed=False, assessments=[{'change_id': g, 'status': 'unknown', 'reason': 'Need source', 'source_evidence': [], 'harness_evidence': []} for g in p['selected_change_ids']])
             for v in a['scope']['foundation'].values():
                 v.update(status='unknown', evidence=[])
             return a
     result = analyze_ledger(root, tmp_path / 'run', config, Client)
-    assert result['maintenance_verdict'] == result['attribution_status'] == 'unknown'
-    assert not result['detection_reused'] and (not result['temporal_reused'])
+    assert result['maintenance_verdict'] == 'unknown'
+    assert not result['detection_reused']
+    assert set(result['whole_function_heads']) == {'maintenance'}
+    assert not (tmp_path / 'run/temporal').exists()
 
 def test_cached_reader_still_enforces_allowlist(make_input, monkeypatch):
     from scheme_v9.context.reader import Reader, load_case, InputViolation
@@ -176,7 +150,7 @@ def test_repair_receives_exact_frozen_fact_or_gate_claim(field, tmp_path):
             p = json.loads(prompt.split('PACKET:\n')[1])
             assert context in json.dumps(p['frozen_context'][lookup])
             return {'repairs': [{'pointer': pointer, 'replacement': loc(source)}]}
-    head = LedgerHead(None, tmp_path / 'head', {'whole_budget': {}, 'llm': {}}, False, Client)
+    head = LedgerHead(None, tmp_path / 'head', {'whole_budget': {}, 'llm': {}}, Client)
     repaired = head.repair(raw, store, {'evidence': [store.view(source), store.view(harness)]}, tmp_path / 'head/repair')
     assert raw == original
     assert not store.materialize(repaired, [store.view(source), store.view(harness)])[2]

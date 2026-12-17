@@ -1,16 +1,14 @@
 # scheme-v9：静态的 fuzz harness 维护需求检测
 
-> 2026-11-16 更新
+> 2026-12-17 更新
 
-> **v9 相对 v8 的唯一改动：模型调用方式。** v8 把 Codex / Claude Code CLI 作为子进程启动，
-> 由 CLI 持有会话；v9 用 API key + 官方 SDK 直接发请求，会话由本进程持有。判定规格、提示词、
-> 级联流程、程序侧核验、预算与评测全部原样保留。v8 的实现在 `../Scheme-v8/`。
+给定库变更的 diff、变更后的源码和旧 fuzz harness，Scheme-v9 静态判断该 harness 现在是否需要维护。只要缺口在当前源码上成立，即使此前已经存在，也可以触发告警。
 
-给定一次库变更（diff 和变更后的源码）以及变更前就存在的 fuzz harness，本方案**不编译、不运行程序**，只做静态判断：
-- **维护判断**：harness 是否需要更新，输出 `needs_update` / `satisfied_in_scope` / `unknown`；
-- **时间判断**：问题是本次引入，还是原本就存在，输出 `introduced` / `preexisting`。
+默认流程为静态证据提取、候选缺口发现、必要性复核和范围判定。按需补读证据并核验引用。常规样本只需发现和复核两轮。证据分段、补读、新候选复核、引用修复和输出纠正可能增加调用次数。
 
-方法是“**判定规格 → 级联会话中的模型判断 → 程序侧证据核验**”。每条样本只开一个模型会话，平均 3.3 次调用、约 6 分钟。
+`prediction.json` 中的 `maintenance_verdict` 和 `verdict` 取值相同。只有 `needs_update` 会令 `maintenance_alarm` 为真。`satisfied_in_scope` 表示范围内已确认满足要求，`unknown` 表示未决。默认关闭的 `cascade_force_binary` 可对未决样本追加一次二分类。
+
+本版移除了时间归因。级联和逐义务引擎都不再重建前版本，也不再输出 `attribution_status`、`introduced_by_this_change` 或 `joint_*`。评测只使用维护结论，按阳性或阴性、显式或隐式分组。结果在运行目录的 `evaluation/{rows,metrics,matrix}.json`，旧格式的冻结预测也可读取。历史报告中的时间指标和成本仅适用于原运行。
 
 本目录可以独立运行，不依赖其他工程目录。
 
@@ -20,7 +18,7 @@
 |---|---|
 | [方案说明.md](方案说明.md) | **方案的完整说明**：目标、规格、流程、程序侧保证、模型后端、实验结果、局限和下一步 |
 | [context.md](context.md) | 代码组织、数据流、模块职责 |
-| [docs/判定规格.md](docs/判定规格.md) | 判定条款 D1–D9 / J1–J6 / T1–T4 / E1–E4，提示词的唯一来源 |
+| [docs/判定规格.md](docs/判定规格.md) | 判定条款 D1–D9 / J1–J6 / E1–E4，提示词的唯一来源 |
 | [docs/规则审计.md](docs/规则审计.md) | v7 提示词的逐句审计，以及之后每次规格修订的依据 |
 | [docs/运行状态.md](docs/运行状态.md) | 每次全量运行和单样本重测的结果与分析 |
 | [docs/级联流程与模型后端.md](docs/级联流程与模型后端.md) | 级联流程与模型后端的设计、会话 / 缓存验证记录 |
@@ -55,11 +53,11 @@ export OPENAI_BASE_URL=...           # 可选
 python3 -m venv .venv
 .venv/bin/pip install -r requirements-lock.txt
 .venv/bin/pip install --no-build-isolation -e .
-.venv/bin/python -m pytest -q                         # 130 项测试，不调用模型
+.venv/bin/python -m pytest -q                         # 离线测试，不调用模型
 
 # 单条样本（默认：级联流程 + OpenAI 协议后端）
 .venv/bin/python -m scheme_v9 analyze --input workspace/inputs/<case> --output workspace/single/<name>
-# 换用 Anthropic 协议后端，或旧的双模块流程（消融用）
+# 换用 Anthropic 协议后端，或逐义务复核流程
 .venv/bin/python -m scheme_v9 --config configs/anthropic.yaml analyze --input ... --output ...
 .venv/bin/python -m scheme_v9 --config configs/legacy-dual.yaml analyze --input ... --output ...
 
@@ -72,7 +70,7 @@ python3 -m venv .venv
 - 批量运行的样本数量，由 `workspace/inputs/case-*/manifest.json` 自动发现。
 - 账户额度耗尽时，批量运行会停止，并写入 `incomplete.json`，这次运行不会被冻结。
 - 被安全过滤拦截的样本单独记为 `ContentFlagged`，结果为 `unknown`。
-- 配置可以用 `extends:` 继承，只写需要覆盖的部分，例如 `configs/claude.yaml`。
+- 配置可以用 `extends:` 继承，只写需要覆盖的部分，例如 `configs/anthropic.yaml`。
 
 ## 数据
 
@@ -91,7 +89,7 @@ scheme-v9/
 ├── configs/
 │   ├── default.yaml                 # 默认：级联流程 + openai_api（gpt-6-sol，high）+ program_facts
 │   ├── anthropic.yaml               # 换用 anthropic SDK（只覆盖 provider / model / effort）
-│   └── legacy-dual.yaml             # 旧的双模块引擎（消融用）
+│   └── legacy-dual.yaml             # 逐义务复核引擎（兼容旧配置名）
 ├── docs/
 │   ├── 判定规格.md                   # 判定条款（提示词的唯一来源）
 │   ├── 规则审计.md                   # 规则审计与修订记录
@@ -116,14 +114,11 @@ scheme-v9/
 │           ├── spec.py              # 规格条款 → 提示词
 │           ├── cascade.py           # ★ 级联会话引擎
 │           ├── policy.py / necessity_proof.py / necessity.py
-│           ├── maintenance.py / scope.py / temporal.py / verify.py / schema.py
+│           ├── maintenance.py / scope.py
 │           ├── retrieval.py / build_context.py / callers.py / missing_context.py
 │           ├── symbols.py / paths.py / target_contract.py
-│           ├── preimage.py / patch_alignment.py / paired_source.py
-│           ├── combine.py
-│           ├── pipeline.py / head.py  # 旧的双模块引擎
-│           └── prompts/independent.txt
-├── tests/                           # 114 项测试（test_cascade.py、test_build_facts.py、test_spec_prompts.py 等）
+│           └── pipeline.py / head.py  # 逐义务复核引擎
+├── tests/                           # 离线测试（test_cascade.py、test_build_facts.py、test_spec_prompts.py 等）
 ├── tools/
 │   ├── verify_sessions.py           # 会话续接与缓存验证
 │   └── verify_nullable.py           # “对象或 null” schema 的兼容性验证

@@ -1,3 +1,4 @@
+from scheme_v9.llm.attribution.paths import _resolve_path
 from scheme_v9.llm.attribution.maintenance import verify_balanced
 from test_scope_closure import _answer, _packet
 
@@ -33,14 +34,14 @@ def test_hypothetical_and_ungrounded_blockers_do_not_create_alerts_or_normality(
     a['blockers'][0]['harness_evidence'][0]['quote'] = 'invented call'
     assert verify_balanced(a, packet())['verdict'] == 'unknown'
 
-def test_paired_source_quotes_need_current_side_and_can_keep_before_context():
+def test_current_source_supported_and_obsolete_paired_evidence_rejected():
     p, a = (packet(), answer())
-    p['evidence'] += [{'evidence_id': 'before', 'kind': 'before_source', 'text': 'old supported behavior was enabled'}, {'evidence_id': 'after', 'kind': 'after_source', 'text': 'new supported behavior requires an option'}]
+    p['evidence'] += [{'evidence_id': 'before', 'kind': 'before_source', 'text': 'old supported behavior was enabled'}, {'evidence_id': 'after', 'kind': 'source', 'text': 'new supported behavior requires an option'}]
     b = blocker()
-    b['source_evidence'] = [{'evidence_id': 'before', 'quote': 'old supported behavior was enabled'}, {'evidence_id': 'after', 'quote': 'new supported behavior requires an option'}]
+    b['source_evidence'] = [{'evidence_id': 'after', 'quote': 'new supported behavior requires an option'}]
     a['blockers'] = [b]
     assert verify_balanced(a, p)['verdict'] == 'needs_update'
-    b['source_evidence'] = b['source_evidence'][:1]
+    b['source_evidence'] = [{'evidence_id': 'before', 'quote': 'old supported behavior was enabled'}]
     assert verify_balanced(a, p)['verdict'] == 'unknown'
 
 def test_preexisting_foundation_blocker_does_not_need_fabricated_diff_anchor():
@@ -53,3 +54,9 @@ def test_preexisting_foundation_blocker_does_not_need_fabricated_diff_anchor():
     assert verify_balanced(a, p)['verdict'] == 'needs_update'
     a['scope']['foundation']['control_flow']['evidence'] = []
     assert verify_balanced(a, p)['verdict'] == 'unknown'
+
+
+def test_missing_helper_path_resolves_within_allowlist():
+    files = {'input/source/tests/fuzz/zstd_helpers.h': {}, 'input/source/lib/zstd.h': {}, 'input/harness/build.sh': {}}
+    assert _resolve_path('tests/fuzz/zstd_helpers.h', files) == 'input/source/tests/fuzz/zstd_helpers.h'
+    assert _resolve_path('not_exported.h', files) is None

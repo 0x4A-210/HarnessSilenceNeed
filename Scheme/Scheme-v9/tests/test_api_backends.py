@@ -56,6 +56,7 @@ class FakeTransport:
 def anthropic_backend(replies, **config):
     backend = AnthropicAPI.__new__(AnthropicAPI)
     backend.config = {'model': 'm', 'timeout_seconds': 60, **config}
+    backend.emu = backend.load_emulation()
     backend.budget = Budget(dict(LIMITS))
     backend.calls, backend.last_session, backend.transcripts = ([], None, {})
     backend.client = SimpleNamespace(messages=FakeTransport(replies))
@@ -65,6 +66,7 @@ def anthropic_backend(replies, **config):
 def openai_backend(replies, **config):
     backend = OpenAIAPI.__new__(OpenAIAPI)
     backend.config = {'model': 'm', 'timeout_seconds': 60, **config}
+    backend.emu = backend.load_emulation()
     backend.budget = Budget(dict(LIMITS))
     backend.calls, backend.last_session, backend.transcripts = ([], None, {})
     backend.mode = backend.config.get('structured_output_mode', 'json_schema')

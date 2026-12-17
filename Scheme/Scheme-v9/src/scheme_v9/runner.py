@@ -155,15 +155,14 @@ def run_batch(workspace, run, config, progress=print):
             except Exception as exc:
                 error = type(exc).__name__ + ": " + str(exc)
                 prediction = {"sample_id": sample, "maintenance_verdict": "unknown", "verdict": "unknown",
-                    "attribution_status": "unknown", "maintenance_alarm": False, "joint_alarm": False,
-                    "joint_origin": "not_applicable", "analysis_complete": False, "technical_error": error}
+                    "maintenance_alarm": False, "analysis_complete": False, "technical_error": error}
                 selection = {"selected_path": "samples/" + sample, "retried": False, "technical_error": error}
                 write_json(run / "samples" / sample / "prediction.json", prediction)
             predictions.append(prediction)
             selections[sample] = selection
             if progress:
                 progress(f"{len(predictions)}/{len(inputs)} {sample}: "
-                         f"{prediction['maintenance_verdict']} / {prediction['attribution_status']}")
+                         f"{prediction['maintenance_verdict']}")
     if stop.is_set():
         write_json(run / "incomplete.json", {"reason": "quota_exhausted", "selection": selections})
         raise RuntimeError("Account usage limit reached; run is incomplete and was not frozen: " + str(run))

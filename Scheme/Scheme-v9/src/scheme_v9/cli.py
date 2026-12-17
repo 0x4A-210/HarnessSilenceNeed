@@ -8,10 +8,10 @@ from .util import PROJECT_ROOT, inside, load_config
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Current standalone dual-module harness checker")
+    parser = argparse.ArgumentParser(description="Scheme-v9 harness maintenance checker")
     parser.add_argument("--config", type=Path)
     sub = parser.add_subparsers(dest="command", required=True)
-    one = sub.add_parser("analyze", help="Run both independent heads on one prepared input")
+    one = sub.add_parser("analyze", help="Assess maintenance needs on one prepared input")
     one.add_argument("--input", type=Path, required=True)
     one.add_argument("--output", type=Path, required=True)
     batch = sub.add_parser("batch", help="Fresh inference over all local prepared inputs")
@@ -25,7 +25,7 @@ def main():
     workspace = Path(config["workspace"])
     if args.command == "analyze":
         prediction = analyze(args.input.resolve(), args.output.resolve(), config)
-        result = {k: prediction[k] for k in ("sample_id", "maintenance_verdict", "attribution_status", "joint_alarm", "joint_origin")}
+        result = {k: prediction[k] for k in ("sample_id", "maintenance_verdict", "maintenance_alarm")}
     else:
         run = inside(workspace / "runs", args.run)
         if args.command == "batch":

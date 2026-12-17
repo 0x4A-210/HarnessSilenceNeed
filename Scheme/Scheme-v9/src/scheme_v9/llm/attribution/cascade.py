@@ -1,6 +1,6 @@
-"""Cascade engine: one conversation per sample, 2-4 model turns.
+"""Cascade engine: one conversation per sample, discovery and review with optional follow-ups.
 
-Round 0 (program): build the evidence packet once for both decisions.
+Round 0 (program): build the evidence packet for maintenance review.
 Round 1 (new session): spec + evidence; discover candidate obligations with
          J1 premises and a J4 scope assessment.
 Round 2 (fork of round 1 when the backend supports it, else resume): batched
@@ -8,12 +8,10 @@ Round 2 (fork of round 1 when the backend supports it, else resume): batched
          evidence retrieved for round-1 requests and round-1 citation errors.
 Extra   (at most llm.cascade_extra_rounds): when the maintenance verdict is
          unknown and the review requested facts, retrieve them and review again.
-Round 3 (only after needs_update): timing of the kept obligations; sends only
-         the before/after source of their change groups.
 
 Every turn after the first sends only new instructions and new evidence. All
-program-side checks of the dual engine are reused: citation materialization,
-the five-premise gate verifier, scope closure and side-fact timing derivation.
+program-side checks are reused: citation materialization,
+the five-premise gate verifier and scope closure.
 """
 from __future__ import annotations
 
@@ -24,23 +22,19 @@ from scheme_v9.context.reader import load_case
 from scheme_v9.budget import Budget
 from scheme_v9.util import digest, write_json
 from scheme_v9.llm.backends import QuotaExhausted, make_client
-from scheme_v9.llm.evidence_locations import EvidenceStore, LOCATION, LOCATION_RULES, location_schema, set_pointer
+from scheme_v9.llm.evidence_locations import EvidenceStore, LOCATION_RULES, location_schema, set_pointer
 from scheme_v9.llm.obligation_packets import encode_prompt, plan_packets
 from scheme_v9.llm.schema import BOOL, TEXT, arr, nullable, obj, validate_schema
 from scheme_v9.llm.attribution.head import REPAIR_PROMPT, REPAIR_SCHEMA, validate_answer
 from scheme_v9.llm.attribution.maintenance import BLOCKER, SCHEMA as MAINT_SCHEMA
 from scheme_v9.llm.attribution.retrieval import MAINT_PROMPT, expand, initial_packet
 from scheme_v9.llm.attribution.scope import SCHEMA as SCOPE_SCHEMA, verify_closure
-from scheme_v9.llm.attribution.temporal import INDEPENDENT_SCHEMA, PROMPT as TIME_BASE
-from scheme_v9.llm.attribution.policy import GATE_PROTOCOL, GATE_SCHEMA, POLICY, verify_gate
-from scheme_v9.llm.attribution.paired_source import pair_packet
-from scheme_v9.llm.attribution.patch_alignment import align_patch
-from scheme_v9.llm.attribution.combine import combine_cascade
-from scheme_v9.llm.attribution.spec import render
+from scheme_v9.llm.attribution.policy import GATE_PROTOCOL, GATE_SCHEMA, verify_gate
+from scheme_v9.llm.attribution.spec import render, build_policy
 
 SESSION_NOTE = """
 CONVERSATION PROTOCOL: this review is one conversation. Later turns may add
-evidence, a candidate review or before-version source. Evidence from any earlier
+evidence or a candidate review. Evidence from any earlier
 turn stays valid and citable by its unit_id. Keep every free-text reason concise
 (at most about 80 words); cite instead of restating code.
 """
@@ -52,7 +46,13 @@ supported behavior. No exploit, attack or vulnerability research is requested;
 the inputs are the project's own source code, build files and test code.
 
 """
-DISCOVER = TASK_CONTEXT + MAINT_PROMPT + LOCATION_RULES + POLICY + SESSION_NOTE + render('PROT-FACTS')
+
+
+def discovery_prompt(naive_coverage=False):
+    return (TASK_CONTEXT + MAINT_PROMPT + LOCATION_RULES
+            + build_policy(naive_coverage) + SESSION_NOTE + render('PROT-FACTS'))
+
+
 PART = 'EVIDENCE PART {i}/{n} of this review. Retain it; do not analyze yet. Return received=true.'
 PART_SCHEMA = obj({'received': BOOL})
 REVIEW = """REVIEW TURN. Independently audit EVERY candidate in `candidates`; each is a
@@ -71,24 +71,11 @@ If the evidence establishes a distinct obligation that is NOT among `candidates`
 group as blocked in the scope audit. It is reviewed in a separate turn; do not
 add a decision for it here.
 """
-TIMING = """TIMING TURN. Do not search for new obligations in this turn. Assess exactly
-the frozen obligations in `obligations_to_time`: use each candidate_id as
-claim_id and keep its change_ids. `evidence` holds the
-reconstructed before_source and after_source units for their change groups;
-harness units from earlier turns remain citable. Necessity of these obligations
-is already established by the review: set necessary="yes" and assess timing only
-(T1, T2); do not re-decide whether the obligation is required.
-Units of files this change did
-not modify are delivered as identical before/after pairs (invariant); cite them
-on both sides when the obligation rests on unchanged code or build files.
-Follow these rules:
-""" + TIME_BASE
 DECISION = deepcopy(GATE_SCHEMA)
 REVIEW_SCHEMA = obj({'decisions': arr(DECISION), 'new_candidates': arr(BLOCKER), 'scope': SCOPE_SCHEMA,
                      'requested_symbols': arr(TEXT), 'requested_paths': arr(TEXT)})
-TIME_SCHEMA = INDEPENDENT_SCHEMA
 SECTIONS = {'part': PART_SCHEMA, 'discover': location_schema(MAINT_SCHEMA),
-            'review': location_schema(REVIEW_SCHEMA), 'timing': location_schema(TIME_SCHEMA),
+            'review': location_schema(REVIEW_SCHEMA),
             'repair': REPAIR_SCHEMA}
 # One schema for every turn of a conversation. A backend may place the output
 # schema ahead of the messages (Claude CLI sends it as a tool definition), so a
@@ -114,14 +101,14 @@ You MUST NOT abstain. Using only the evidence already exchanged in this
 conversation - the diff, the harness source, any library source retrieved in
 earlier turns, and your own candidate review summarized in `reviewed_obligations`
 - decide, on the balance of that evidence, whether the OLD harness must be
-updated because of this change.
+updated to work with the changed source (J2).
 
 - needs_update = true  when, more likely than not, the harness must change: it
   would fail to build or run against the changed library, OR it would silently
-  stop exercising a behavior this change affects under the harness's ACTUAL
+  fail to exercise a required behavior this change affects under the harness's ACTUAL
   configuration, lifecycle and call surface.
 - needs_update = false when, more likely than not, the existing harness stays
-  correct and keeps the coverage it had before this change.
+  correct and covers the required behavior in scope.
 
 A candidate you reviewed but could not fully establish is still evidence: weigh
 it, do not read `uncertain` as `no`. Choose the side the preponderance of the
@@ -143,11 +130,11 @@ def build_session_schema(force_binary):
                 **{name: nullable(schema) for name, schema in sections.items()}})
 
 
-
 def cascade_protocol_hashes(config=None):
-    texts = {'cascade_correction': CORRECTION, 'cascade_discover': DISCOVER, 'cascade_review': REVIEW, 'cascade_timing': TIMING, 'cascade_part': PART, 'cascade_repair': REPAIR,
+    llm = (config or {}).get('llm') or {}
+    texts = {'cascade_correction': CORRECTION, 'cascade_discover': discovery_prompt(llm.get('abl_naive_coverage')), 'cascade_review': REVIEW, 'cascade_part': PART, 'cascade_repair': REPAIR,
              'cascade_turn_note': TURN_NOTE, 'cascade_schema': json.dumps(SESSION_SCHEMA, sort_keys=True)}
-    if config and (config.get('llm') or {}).get('cascade_force_binary'):
+    if llm.get('cascade_force_binary'):
         texts['cascade_force'] = FORCE
         texts['cascade_schema'] = json.dumps(build_session_schema(True), sort_keys=True)
     return {k: digest(v.encode()) for k, v in texts.items()}
@@ -175,6 +162,11 @@ class Cascade:
         self.force_binary = bool(self.llm.get('cascade_force_binary'))
         self.sections = build_sections(self.force_binary)
         self.session_schema = build_session_schema(self.force_binary)
+        # Ablation switches (default off -> Full behaviour unchanged).
+        self.abl_naive_coverage = bool(self.llm.get('abl_naive_coverage'))
+        self.abl_skip_necessity = bool(self.llm.get('abl_skip_necessity'))
+        self.abl_no_scope_closure = bool(self.llm.get('abl_no_scope_closure'))
+        self.discovery = discovery_prompt(self.abl_naive_coverage)
 
     # -- transport -------------------------------------------------------
     def call(self, instructions, payload, section, label, session=None, fork=False):
@@ -266,9 +258,9 @@ class Cascade:
 
     # -- rounds ----------------------------------------------------------
     def discover(self, packet, store):
-        raw, folder = self.send(DISCOVER, store, packet, list(store.units), {}, 'discover', 'discover')
+        raw, folder = self.send(self.discovery, store, packet, list(store.units), {}, 'discover', 'discover')
         request = {'selected_change_ids': packet['selected_change_ids'], 'evidence': self.views()}
-        answer, checked, vp, errors, ledger = validate_answer(raw, store, request, packet, False)
+        answer, checked, vp, errors, ledger = validate_answer(raw, store, request, packet)
         write_json(folder / 'verification.json', {'checked': checked, 'citation_errors': errors})
         return raw, to_candidates(raw['blockers'], 0, 'discover'), errors
 
@@ -281,11 +273,17 @@ class Cascade:
         by_id = {d['candidate_id']: d for d in raw['decisions']}
         decisions = []
         for c in candidates:
+            if self.abl_skip_necessity:  # ablation M3: trust discovery, no five-premise gate
+                decisions.append({'candidate_id': c['candidate_id'],
+                                  'decision': 'keep' if c.get('discovery_established') else 'drop',
+                                  'errors': ['abl_skip_necessity'], 'obligation_class': c.get('kind'),
+                                  'citation_errors': [], 'cited_paths': []})
+                continue
             d = by_id.get(c['candidate_id'])
             if d is None:
                 decisions.append({'candidate_id': c['candidate_id'], 'decision': 'uncertain', 'errors': ['decision_missing']})
                 continue
-            checked = verify_gate(d, store, {'evidence': delivered}, c['candidate_id'])
+            checked = verify_gate(d, store, {'evidence': delivered}, c['candidate_id'], naive_coverage=self.abl_naive_coverage)
             decisions.append({'candidate_id': c['candidate_id'], 'decision': checked['decision'], 'errors': checked['errors'],
                               'obligation_class': checked.get('obligation_class'), 'citation_errors': checked['citation_errors'],
                               'cited_paths': sorted({x['path'] for x in checked.get('citations', []) if x.get('path')})})
@@ -299,50 +297,6 @@ class Cascade:
                                                   'scope_complete': complete})
         return raw, decisions, complete
 
-    def timing(self, packet, builder, kept, session, cited_paths=()):
-        paired = pair_packet(builder, packet, patch_resolver=align_patch)
-        pstore = EvidenceStore(paired)
-        pstore.save(self.output / 'paired_store')
-        anchors = {g for c in kept for g in c['change_ids']}
-        if not anchors or any(not c['change_ids'] for c in kept):
-            anchors = set(packet['selected_change_ids'])
-        units = [u for u, unit in pstore.units.items()
-                 if unit['kind'] in ('before_source', 'after_source') and set(unit['change_ids']) & anchors]
-        # Files the kept obligations rest on but this change did not touch (build files,
-        # unchanged callers, ...) are delivered as before/after pairs too; unchanged
-        # units are marked invariant and are identical on both sides (T1).
-        units += [u for u, unit in pstore.units.items()
-                  if unit['kind'] in ('before_source', 'after_source') and unit['path'] in set(cited_paths) and u not in units]
-        units += [u for u, unit in pstore.units.items() if unit['kind'] == 'harness']
-        frozen = [{'candidate_id': c['candidate_id'], 'change_ids': c['change_ids'] or sorted(anchors),
-                   'requirement': c['requirement'], 'target_route': c['target_route'],
-                   'failure_condition': c['failure_condition'], 'obligation_class': c.get('obligation_class')} for c in kept]
-        selected = sorted(anchors)
-        timing_packet = {**paired, 'selected_change_ids': selected}
-        raw, folder = self.send(TIMING, pstore, timing_packet, units, {'obligations_to_time': frozen},
-                                'timing', 'timing', session)
-        delivered = [v for v in self.views() if v['unit_id'] in pstore.units]
-        raw = self.repair_citations(raw, pstore, delivered, folder, 'timing')
-        wanted = {c['candidate_id'] for c in frozen}
-        raw = {**raw, 'claims': [c for c in raw['claims'] if c['claim_id'] in wanted]}
-        answer, checked, vp, errors, _ = validate_answer(raw, pstore, {'selected_change_ids': selected, 'evidence': delivered}, timing_packet, True)
-        returned = {c['claim_id'] for c in raw['claims']}
-        # Necessity is frozen by the review: a timing answer that declares a kept
-        # obligation unnecessary is unresolved timing, never no_gap.
-        states = [('unknown' if c['status'] == 'not_necessary' else c['status']) for c in checked['claims']]
-        if returned != wanted or not states:
-            status = 'unknown'
-        elif 'introduced' in states:
-            status = 'introduced'
-        elif all(s == 'preexisting' for s in states):
-            status = 'preexisting'
-        else:
-            status = 'unknown'
-        checked = {**checked, 'cascade_status': status, 'necessity_frozen': True}
-        write_json(folder / 'verification.json', {'checked': checked, 'citation_errors': errors, 'missing_claims': sorted(wanted - returned),
-                                                  'preimage_errors': paired.get('preimage_errors', [])})
-        return status, checked
-
     # -- driver ----------------------------------------------------------
     def execute(self):
         packet, builder = initial_packet(self.case, self.config, self.budget)
@@ -352,7 +306,7 @@ class Cascade:
         main = self.client.last_session
         fork = self.llm.get('cascade_review', 'fork') == 'fork' and getattr(self.client, 'supports_fork', False)
         if raw1['requested_symbols'] or raw1['requested_paths'] or raw1['scope']['missing_information'] or any(b['missing_information'] for b in raw1['blockers']):
-            packet = expand(packet, builder, raw1, None, False)
+            packet = expand(packet, builder, raw1)
             store = EvidenceStore(packet)
         raw2, decisions, complete = self.review(packet, store, candidates, cite_errors, main, fork, 'review')
         session = self.client.last_session
@@ -375,7 +329,7 @@ class Cascade:
                       'requested_symbols': raw2['requested_symbols'] + [s for d in raw2['decisions'] for s in d['requested_symbols']],
                       'requested_paths': raw2['requested_paths'] + [p for d in raw2['decisions'] for p in d['requested_paths']]}
             before = set(store.units)
-            packet = expand(packet, builder, follow, None, False)
+            packet = expand(packet, builder, follow)
             store = EvidenceStore(packet)
             if set(store.units) <= before:
                 break
@@ -396,20 +350,8 @@ class Cascade:
             forced, forced_reason = self.force_decision(candidates, decisions, complete, self.client.last_session)
             verdict = 'needs_update' if forced else 'satisfied_in_scope'
             forced_binary = True
-            session = self.client.last_session
-        timing, timing_checked = ('not_applicable', None)
-        if verdict == 'needs_update':
-            kept_ids = {d['candidate_id'] for d in decisions if d['decision'] == 'keep'}
-            if forced_binary and not kept_ids:
-                # Forced positive with no established obligation: time the obligations
-                # the review left open rather than nothing.
-                kept_ids = {d['candidate_id'] for d in decisions if d['decision'] != 'drop'}
-            classes = {d['candidate_id']: d.get('obligation_class') for d in decisions}
-            kept = [{**c, 'obligation_class': classes.get(c['candidate_id'])} for c in candidates if c['candidate_id'] in kept_ids]
-            cited = sorted({p for d in decisions if d['candidate_id'] in kept_ids for p in d.get('cited_paths', [])})
-            timing, timing_checked = self.timing(packet, builder, kept, session, cited)
-        return {'verdict': verdict, 'status': timing, 'candidates': candidates, 'decisions': decisions,
-                'scope_complete': complete, 'timing': timing_checked,
+        return {'verdict': verdict, 'candidates': candidates, 'decisions': decisions,
+                'scope_complete': complete,
                 'forced_binary': forced_binary, 'forced_reason': forced_reason}
 
     def force_decision(self, candidates, decisions, complete, session):
@@ -425,11 +367,12 @@ class Cascade:
         write_json(folder / 'forced_decision.json', raw)
         return bool(raw['needs_update']), raw.get('reason', '')
 
-    @staticmethod
-    def verdict(decisions, complete):
+    def verdict(self, decisions, complete):
         states = [d['decision'] for d in decisions]
         if 'keep' in states:
             return 'needs_update'
+        if self.abl_no_scope_closure:  # ablation M4: no scope-closure requirement
+            complete = True
         return 'satisfied_in_scope' if complete and 'uncertain' not in states else 'unknown'
 
     def cost(self):
@@ -451,22 +394,20 @@ def analyze_cascade(input_root, output, config, client_factory=make_client):
     except QuotaExhausted:
         raise
     except (ValueError, OSError, RuntimeError) as exc:
-        result = {'verdict': 'unknown', 'status': 'unknown', 'errors': [type(exc).__name__ + ': ' + str(exc)]}
+        result = {'verdict': 'unknown', 'errors': [type(exc).__name__ + ': ' + str(exc)]}
     finally:
         engine.client.close()
     head = {**result, 'model_calls': engine.client.calls, 'rounds': engine.rounds, 'cost': engine.cost()}
     write_json(output / 'cascade' / 'verification.json', head)
-    maintenance, timing = (result['verdict'], result['status'])
-    prediction = {'prediction_schema': '30.0', 'engine': 'cascade_session', 'provider': config['llm'].get('provider', 'anthropic_api'),
+    maintenance = result['verdict']
+    prediction = {'prediction_schema': '31.0', 'engine': 'cascade_session', 'provider': config['llm'].get('provider', 'anthropic_api'),
                   'model': config['llm']['model'], 'sample_id': case.sample_id, 'input_hash': case.manifest['input_hash'],
                   'target': case.target, 'analysis_scope': 'change_related', 'protocol_hashes': cascade_protocol_hashes(config),
-                  'verdict': maintenance, 'maintenance_verdict': maintenance, 'attribution_status': timing,
-                  'introduced_by_this_change': True if timing == 'introduced' else False if timing == 'preexisting' else None,
+                  'verdict': maintenance, 'maintenance_verdict': maintenance, 'maintenance_alarm': maintenance == 'needs_update',
                   'analysis_complete': maintenance != 'unknown', 'llm_used': True, 'whole_function_heads': {'cascade': head},
                   'cost': head['cost'], 'missing_information': [],
-                  'forced_binary': result.get('forced_binary', False), 'forced_reason': result.get('forced_reason'),
-                  **combine_cascade(maintenance, timing)}
+                  'forced_binary': result.get('forced_binary', False), 'forced_reason': result.get('forced_reason')}
     write_json(output / 'prediction.json', prediction)
-    (output / 'report.md').write_text(f'# {case.sample_id}\n\n维护：{maintenance}\n\n归因：{timing}\n\n'
+    (output / 'report.md').write_text(f'# {case.sample_id}\n\n维护：{maintenance}\n\n'
                                       f'级联会话：{len(engine.client.calls)} 次调用；详见 cascade/。\n', encoding='utf-8')
     return prediction

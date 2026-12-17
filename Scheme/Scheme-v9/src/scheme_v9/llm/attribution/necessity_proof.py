@@ -21,7 +21,7 @@ def verify_gate(raw, store, request, candidate_id):
     for check in checks:
         valid, _, _ = verify_quotes(check['evidence'], blocks)
         grounded.append(valid and len(check['reason'].strip()) >= 24)
-    source_ok, _, _ = verify_quotes(answer['source_evidence'], blocks, {'source', 'diff', 'before_source', 'after_source'})
+    source_ok, _, _ = verify_quotes(answer['source_evidence'], blocks, {'source', 'diff'})
     harness_ok, _, _ = verify_quotes(answer['harness_evidence'], blocks, {'harness'})
     decision = answer['decision']
     if decision == 'keep' and (not (all(grounded) and all((c['status'] == 'established' for c in checks)) and source_ok and harness_ok and (not answer['missing_information']) and (answer['effect'] in {'invalid_execution', 'invalid_existing_assertion', 'lost_supported_behavior', 'build_blocker'}) and (len(answer['finite_witness'].strip()) >= 32))):

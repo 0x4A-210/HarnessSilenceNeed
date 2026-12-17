@@ -6,7 +6,6 @@ import pytest
 from scheme_v9.util import PROJECT_ROOT, load_config
 from scheme_v9.llm.backends import QuotaExhausted, TransientFailure, Retrying, classify_failure
 from scheme_v9.llm.attribution.cascade import analyze_cascade
-from test_attribution import _response
 from test_balanced import answer, blocker
 from test_obligation_batches import loc
 from test_split_obligations import coverage_gate
@@ -26,6 +25,9 @@ class SessionClient:
         pass
 
     def infer(self, prompt, schema, output, session=None, fork=False, persist=False):
+        assert 'timing' not in schema['properties']
+        assert 'timing' not in schema['properties']['turn']['enum']
+        assert '[T1]' not in prompt
         payload = json.loads(prompt.split('PACKET:\n')[1])
         if session is None:
             sid = f's{len(self.seen) + 1}'
@@ -49,7 +51,7 @@ class SessionClient:
             self.last_answer = answer
         # `drop` simulates a malformed envelope: the requested section left null.
         dropped = (not correction or getattr(self, 'stubborn', False)) and getattr(self, 'drop', {}).pop(kind, False)
-        return {'turn': kind, **{k: (answer if k == kind and not dropped else None) for k in ('part', 'discover', 'review', 'timing', 'repair')}}
+        return {'turn': kind, **{k: (answer if k == kind and not dropped else None) for k in schema['properties'] if k != 'turn'}}
 
 
 def schema_kind(prompt):
@@ -101,37 +103,30 @@ def positive_behaviour(kind, payload, views):
         gate = full_gate(views)
         decisions = [{**gate, 'candidate_id': c['candidate_id']} for c in payload['candidates']]
         return {'decisions': decisions, 'new_candidates': [], 'scope': closed_scope(payload, views, False), 'requested_symbols': [], 'requested_paths': []}
-    if kind == 'timing':
-        claims = []
-        for o in payload['obligations_to_time']:
-            c = deepcopy(_response()['claims'][0])
-            c.update(claim_id=o['candidate_id'], change_ids=o['change_ids'])
-            c['before']['source_evidence'] = refs(views, 'before_source')[:1]
-            c['after']['source_evidence'] = refs(views, 'after_source')[:1]
-            c['harness_evidence'] = refs(views, 'harness')[:1]
-            claims.append(c)
-        return {'summary': 'Paired', 'coverage_complete': False, 'coverage_evidence': [], 'claims': claims, 'missing_information': []}
     return {'received': True}
 
 
-def test_positive_uses_three_turns_one_conversation_and_derives_timing(make_input, tmp_path):
+def test_positive_stops_after_review(make_input, tmp_path):
     root = make_input('int feature(){return 1;}\n', 'int feature(){return 2;}\n')
     client = SessionClient(positive_behaviour)
     result = analyze_cascade(root, tmp_path / 'run', config(), lambda *a: client)
     assert result['maintenance_verdict'] == 'needs_update', result['whole_function_heads']['cascade']
-    assert result['attribution_status'] == 'introduced', result['whole_function_heads']['cascade']
-    assert result['joint_alarm'] and result['joint_origin'] == 'introduced'
+    assert result['maintenance_alarm']
+    assert not {'joint_alarm', 'joint_origin', 'temporal_gap_alarm', 'attribution_status',
+                'introduced_by_this_change'} & result.keys()
+    assert 'cascade_timing' not in result['protocol_hashes']
+    assert 'timing' not in result['whole_function_heads']['cascade']
+    assert '归因' not in (tmp_path / 'run/report.md').read_text()
     kinds = [t[0] for t in client.trace]
-    assert kinds == ['discover', 'review', 'timing']
-    # review is a fork of the discovery conversation; timing continues the review.
-    (_, s0, f0, d), (_, s1, f1, r), (_, s2, f2, _) = client.trace
-    assert s0 is None and s1 == d and f1 and r != d and s2 == r and not f2
+    assert kinds == ['discover', 'review']
+    # review is a fork of the discovery conversation.
+    (_, s0, f0, d), (_, s1, f1, r) = client.trace
+    assert s0 is None and s1 == d and f1 and r != d
     # later turns do not resend evidence that the conversation already holds
     sent = [json.loads(p.read_text())['evidence'] for p in sorted((tmp_path / 'run/cascade').glob('turn-*/request.json'))]
     first_ids = {v['unit_id'] for v in sent[0]}
     assert not first_ids & {v['unit_id'] for v in sent[1]}
-    assert all(v['kind'] in ('before_source', 'after_source') for v in sent[2])
-    assert result['cost']['llm_calls'] == 3
+    assert result['cost']['llm_calls'] == 2
 
 
 @pytest.mark.parametrize('complete', [False, True])
@@ -151,8 +146,7 @@ def test_negative_needs_affirmative_closure_and_skips_timing(make_input, tmp_pat
     client = SessionClient(behaviour)
     result = analyze_cascade(root, tmp_path / 'run', cfg, lambda *a: client)
     assert result['maintenance_verdict'] == ('satisfied_in_scope' if complete else 'unknown')
-    assert result['attribution_status'] == 'not_applicable'
-    assert not result['joint_alarm']
+    assert not result['maintenance_alarm']
     assert [t[0] for t in client.trace] == ['discover', 'review']
 
 
@@ -231,7 +225,7 @@ def test_every_turn_sends_the_same_output_schema(make_input, tmp_path):
         return original(prompt, schema, output, **kw)
     client.infer = recording
     analyze_cascade(root, tmp_path / 'run', config(), lambda *a: client)
-    assert len(schemas) == 3 and len(set(schemas)) == 1
+    assert len(schemas) == 2 and len(set(schemas)) == 1
 
 
 def evidence_starved_behaviour(review_new_candidates):
@@ -261,10 +255,10 @@ def test_obligation_first_seen_in_review_is_reviewed_and_can_alarm(make_input, t
     root = make_input('int feature(){return 1;}\n', 'int feature(){return 2;}\n')
     client = SessionClient(evidence_starved_behaviour('once'))
     result = analyze_cascade(root, tmp_path / 'run', config(), lambda *a: client)
-    assert [t[0] for t in client.trace] == ['discover', 'review', 'review', 'timing']
+    assert [t[0] for t in client.trace] == ['discover', 'review', 'review']
     head = result['whole_function_heads']['cascade']
     assert [c['origin'] for c in head['candidates']] == ['review-1']
-    assert result['maintenance_verdict'] == 'needs_update' and result['attribution_status'] == 'introduced'
+    assert result['maintenance_verdict'] == 'needs_update'
 
 
 def test_unreviewed_new_candidate_blocks_both_alarm_and_negative(make_input, tmp_path):
@@ -307,7 +301,7 @@ def test_citation_repair_replaces_only_failed_locations(make_input, tmp_path, mo
     client = SessionClient(behaviour)
     result = analyze_cascade(root, tmp_path / 'run', config(), lambda *a: client)
     kinds = [t[0] for t in client.trace]
-    assert kinds == ['discover', 'review', 'repair', 'timing']
+    assert kinds == ['discover', 'review', 'repair']
     assert [e['pointer'] for e in state['errors']] == ['/decisions/0/feasible_trigger/evidence/0']
     # repair continues the review conversation
     assert client.trace[2][1] == client.trace[1][3]
@@ -346,7 +340,7 @@ def test_null_requested_section_gets_one_correction_turn(make_input, tmp_path, s
         assert result['maintenance_verdict'] == 'unknown'
         assert 'session_envelope_mismatch' in result['whole_function_heads']['cascade']['errors'][0]
     else:
-        assert result['maintenance_verdict'] == 'needs_update' and kinds[2:] == ['review', 'timing']
+        assert result['maintenance_verdict'] == 'needs_update' and kinds[2:] == ['review']
 
 
 def test_session_schema_admits_at_most_one_answer_per_section():
@@ -355,7 +349,7 @@ def test_session_schema_admits_at_most_one_answer_per_section():
     for name, sub in SESSION_SCHEMA['properties'].items():
         if name != 'turn':
             assert sub['anyOf'][1] == {'type': 'null'} and sub['anyOf'][0]['type'] == 'object'
-    envelope = {'turn': 'part', 'part': {'received': True}, 'discover': None, 'review': None, 'timing': None, 'repair': None}
+    envelope = {'turn': 'part', 'part': {'received': True}, 'discover': None, 'review': None, 'repair': None}
     validate_schema(envelope, SESSION_SCHEMA)
     with pytest.raises(ValueError):
         validate_schema({**envelope, 'part': [{'received': True}, {'received': True}]}, SESSION_SCHEMA)
@@ -366,42 +360,26 @@ def test_safety_filter_refusal_is_its_own_failure_type():
     assert classify_failure('This content was flagged for possible cybersecurity risk. If this seems wrong') is ContentFlagged
 
 
-def test_timing_receives_pairs_of_unchanged_files_cited_by_kept_obligation(make_input, tmp_path):
-    harness = ('int LLVMFuzzerTestOneInput(const unsigned char *data, unsigned long size) {\n'
-               '    helper();\n    feature();\n    return 0;\n}\n')
-    root = make_input('int feature(){return 1;}\n', 'int feature(){return 2;}\n', harness=harness,
-                      extra={'input/source/helper.c': 'int helper(void){\n    return 7;\n}\n'})
-
-    def behaviour(kind, payload, views):
-        if kind == 'review':
-            out = positive_behaviour(kind, payload, views)
-            helper = [v for v in views if v['kind'] == 'source' and v['path'].endswith('helper.c')]
-            assert helper, 'unchanged helper must be part of the evidence'
-            ref = loc(helper[0]['unit_id'], helper[0]['provided_start'], helper[0]['provided_end'])
-            for d in out['decisions']:
-                for key in ('scope_contract', 'feasible_trigger', 'observable_consequence', 'alternatives_ruled_out', 'identity_preserved'):
-                    d[key]['evidence'].append(ref)
-            return out
-        return positive_behaviour(kind, payload, views)
-    analyze_cascade(root, tmp_path / 'run', config(), lambda *a: SessionClient(behaviour))
-    timing = json.loads(next((tmp_path / 'run/cascade').glob('turn-*-timing/request.json')).read_text())
-    helper_units = [v for v in timing['evidence'] if v['path'].endswith('helper.c')]
-    assert {v['kind'] for v in helper_units} == {'before_source', 'after_source'}
-    assert all(v['invariant_source'] for v in helper_units)
-
-
-def test_timing_cannot_turn_a_kept_obligation_into_no_gap(make_input, tmp_path):
+@pytest.mark.parametrize('alarm', [True, False])
+def test_force_binary_ends_with_maintenance_verdict(make_input, tmp_path, alarm):
     root = make_input('int feature(){return 1;}\n', 'int feature(){return 2;}\n')
+    cfg = config()
+    cfg['llm'].update(cascade_force_binary=True, cascade_extra_rounds=0)
 
     def behaviour(kind, payload, views):
-        out = positive_behaviour(kind, payload, views)
-        if kind == 'timing':
-            for c in out['claims']:
-                c['necessary'] = 'no'
-            out['coverage_complete'] = True
-            out['coverage_evidence'] = refs(views, 'before_source')[:1] + refs(views, 'after_source')[:1] + refs(views, 'harness')[:1]
-        return out
-    result = analyze_cascade(root, tmp_path / 'run', config(), lambda *a: SessionClient(behaviour))
-    assert result['maintenance_verdict'] == 'needs_update'
-    assert result['attribution_status'] == 'unknown'
+        if kind == 'discover':
+            a = answer()
+            a['scope'] = closed_scope(payload, views, False)
+            return a
+        if kind == 'review':
+            return {'decisions': [], 'new_candidates': [], 'scope': closed_scope(payload, views, False),
+                    'requested_symbols': [], 'requested_paths': []}
+        assert kind == 'force'
+        return {'needs_update': alarm, 'reason': 'Synthetic binary decision.'}
 
+    client = SessionClient(behaviour)
+    result = analyze_cascade(root, tmp_path / 'run', cfg, lambda *a: client)
+    assert [t[0] for t in client.trace] == ['discover', 'review', 'force']
+    assert result['forced_binary'] and result['maintenance_alarm'] is alarm
+    assert result['maintenance_verdict'] == ('needs_update' if alarm else 'satisfied_in_scope')
+    assert 'attribution_status' not in result

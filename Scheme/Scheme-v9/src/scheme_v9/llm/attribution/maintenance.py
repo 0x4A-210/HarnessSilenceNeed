@@ -77,11 +77,11 @@ def verify_balanced(answer, packet):
         for key in ('requirement', 'target_route', 'failure_condition', 'alternative_paths'):
             if len(b[key].strip()) < 24:
                 errors.append('insufficient_' + key)
-        for key, kinds in (('source_evidence', {'source', 'diff', 'before_source', 'after_source'}), ('harness_evidence', {'harness'})):
+        for key, kinds in (('source_evidence', {'source', 'diff'}), ('harness_evidence', {'harness'})):
             valid, found_kinds, issues = verify_quotes(b[key], blocks, kinds)
             if not valid:
                 errors.extend((key + ':' + issue for issue in issues))
-            if key == 'source_evidence' and (not found_kinds.intersection({'source', 'diff', 'after_source'})):
+            if key == 'source_evidence' and (not found_kinds.intersection({'source', 'diff'})):
                 errors.append('no_current_source_contract')
         (rejected if errors else accepted).append({**b, 'errors': errors})
     uncertain_blocker = any((b['necessary'] for b in rejected))
