@@ -45,26 +45,27 @@
 - **V3-137**：`njs_array_t` 符号错误修正为 `njs_arr_t`（label 与 `verification/experiments.json` 同步）。
 - **V3-142**：rationale 的"显式 mix"错误改为"隐式 api"；evidence 的 "hit 20 times" 改为 verification 实际数值（replay 49 次；fuzz 三个 seed 114/1817/210 次）。
 - **V3-144**：`meta.diff_stats` 修正为 M 的 11 个 diff 文件（原为 H 的 3 个 harness 文件且 `files`/`files_changed` 类型颠倒）；`source_file_count` 由 3 改为实际 676；`input_layout_note` 改为与真实目录结构一致；`urls.M_parent` 与 `label.verification.strict_git.M_parent` 补全 40 位哈希；`compile_matrix` 三个 sha 字段补全（原被截断为 12 位）；`verification/verification.json` 统一更名为 `verification/experiments.json` 并与 `label.verification` 保持一致；`case.json.build_script` 修正为 `input/harness/oss-fuzz/fuzz/Makefile`；NOTES 标题由 H 哈希改为 M 哈希 `ecc1b5ef974d`。
+- **`meta.source_file_count`（19 条）/ V3-97 `diff_stats`**（2026-12-17 二轮复查补充）：按 `git ls-tree` 中 `input/source/` 实际文件数校正 V3-97/98/99/100/101/107/109/116/126/127/128/130/135/138/139/140/141/142/143 的 `source_file_count`（其中 V3-109/138 原值偏小，其余偏大）；V3-97 的 `meta.diff_stats` 中 `files`/`files_changed` 类型颠倒（与 V3-144 同类问题），已改为 `files: 6` 和 6 个文件的 `files_changed` 列表。
 - **README**：更新 16 条重标样本 + V3-131 的类型列；类型分布表按实际 192 个目录重算并注明原始配额已被本次重标打破。
 - 已全量校验：48 个 case 的 JSON 均可解析；label 与目录路径（阳/阴、显/隐、类型、introduced）全部一致；`label.verification == verification/experiments.json` 全部成立；git 索引总条目数与 HEAD 树相比 +1（新增 V3-97 补丁 + V3-144 experiments.json − 旧 verification.json）。
 
-## 3. 待决定（本次未改动主标签 / 未强行归类）
+## 3. 二轮修正（2026-12-17）：主标签 / 类型遗留项处理
 
-主标签（阳/阴、显/隐、introduced）与语义存在矛盾的 5 条，建议老师定夺后重标/迁移目录或替换样本：
+一轮审计中列为“待决定”的 7 条已按语义核对结论修正并迁移目录：
 
-| ID | 当前标签 | 问题 |
-|---|---|---|
-| V3-97 | 阳·隐·introduced·mix(api,state,configuration) | `EXPAT_DTD` 默认 ON，configuration/state 说法不成立，仅两 setter 0 覆盖；更像 `api`。另有 gap_signature TBD、假称 ~1000 行 0 覆盖等 rationale 事实错误需一并重写 |
-| V3-100 | 阴·隐·state | 新增导出 API `yaml_set_max_nest_level()` 未被 harness 调用、0 覆盖，patch_cov 行集漏统计该 API；应为 阳·隐·api |
-| V3-111 | 阴·隐·mix(api,state) | 新增公开 API `LZ4_decompress_incomplete()` 与新路径 harness 不可达（M 自己更新了另一个 fuzzer）；应为 阳·隐 |
-| V3-112 | 阴·隐·configuration | 新增公开 API `json_set_alloc_funcs2/json_get_alloc_funcs2` 未调用/不可达；应为 阳·隐·api 左右 |
-| V3-143 | 阴·显·state | `patch_cov=0.8`（line 6926 hits=0）与"5 行全覆盖"矛盾；纯去 cast 标 state 无依据 |
+| ID | 原标签 | 新标签 | 依据 |
+|---|---|---|---|
+| V3-97 | 阳·隐·introduced·mix(api,state,configuration) | 阳·隐·introduced·api | `expat/CMakeLists.txt:91` 默认 `EXPAT_DTD=ON`（第 224 行映射 `XML_DTD`），accounting/entity-tracking 在常规解析路径执行；仅两个 `XML_SetBillionLaughsAttackProtection*` setter（xmlparse.c:2527/2539）0 覆盖。重写 gap/evidence/rationale/verification（去掉错误的“未开启 XML_DTD / 1000+ 行 0 覆盖”说法），补 `urls`，并按新 blockers 计算 `gap_signature` |
+| V3-100 | 阴·隐·state | 阳·隐·introduced·api | M 新增导出 API `yaml_set_max_nest_level()`（include/yaml.h:1471；src/parser.c:171-175），harness projects/libyaml/libyaml_parser_fuzzer.c 未调用（grep 0）→ 新 API 0 覆盖；补 gap/event_key/static_analysis |
+| V3-111 | 阴·隐·mix(api,state) | 阳·隐·introduced·mix(api,state) | M 新增静态 API `LZ4_decompress_incomplete()`（lib/lz4.h:650；lib/lz4.c:2735-2750）与 incomplete_input 路径（lib/lz4.c:2237）；所选 harness ossfuzz/round_trip_stream_fuzzer.c 只用 `LZ4_decompress_safe_continue`（line 107），M 另行更新了 ossfuzz/decompress_fuzzer.c（line 85）。补 gap/event_key/static_analysis |
+| V3-112 | 阴·隐·configuration | 阳·隐·introduced·api | M 新增公开 API `json_set_alloc_funcs2()/json_get_alloc_funcs2()` 与 `json_realloc_t`（src/jansson.h:405-414；src/memory.c:84-105），harness 未调用（grep 0）。补 gap/event_key/static_analysis；重写 rationale（原误按 strbuffer 重构叙述） |
+| V3-143 | 阴·显·state | 阴·显·configuration | 纯移除 malloc_fcn 返回值的显式 cast（C/C++ 兼容清理，与 V3-114/V3-140 同类）；rationale/evidence 改为如实记录固定语料覆盖 4/5（xmlparse.c:6926 hits=0，patch_cov=0.8），不再声称 5 行全覆盖 |
+| V3-106 | 阴·隐·state | 阴·隐·api | `strlen→title[0]` 等价重构，位于公开渲染入口 cmark_render_commonmark 的 S_render_node（src/commonmark.c:432/449），与其它渲染输出类阴性（V3-113/115/117/119）一致归为 api；rationale/evidence 同步更新 |
+| V3-134 | 阴·隐·mix(api,state) | 阴·隐·api | `snprintf` 返回值替代 `strlen` 的等价重构，位于 src/commonmark.c:229 的 S_render_node；同上归为 api；去除 mix_components |
 
-无合适 6 类之一的纯重构/纯语法改动（类型暂留原值，建议替换案例或由老师确定归类）：
-- V3-106（原 state）：`strlen→title[0]` 等价重构，无状态语义变化。
-- V3-134（原 mix(api,state)）：`snprintf` 返回值替代 `strlen` 的等价内部重构。
+V3-100/111/112 的 gt_source 由 `experiment` 改为 `static_analysis`（新增 API 未被 harness 调用由源码/harness 静态核对确认，未跑反事实实验；verification 增加 `static_analysis` 段）。README 的样本类型列、类型分布表与维度分布同步重算（阳性 99 / 阴性 93；api 41 / configuration 32 / input_format 34 / state 30 / lifecycle 28 / mix 27）。
 
-其它已记录但未强行改动的事项：
-- V3-109、V3-125 的类型归类偏边界（本次未改）。
-- V3-137 的 `compile_matrix` 是源码级断言而非真实构建（`secs:null`），需要重跑构建才能补实测。
-- `dataset.json` 仍为仓库原有旧清单（name 写 v9、size 48，早于本次修改），本次未重新生成。
+## 4. 记录在案、未能在本地解决的遗留
+
+- V3-137 的 `compile_matrix` 是源码级断言而非真实构建（`secs:null` 等），需在带构建环境处重跑；
+- `dataset.json` 已按当前 192 条 case 重新生成（替换原先的 v9/48 条旧清单）。
