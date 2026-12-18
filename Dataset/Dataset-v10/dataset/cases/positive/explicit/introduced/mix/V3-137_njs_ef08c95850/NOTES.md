@@ -18,5 +18,5 @@ njs M ('Refactored file hierarchy') moves headers/sources from njs/ and nxt/ int
 - M ef08c958 moves njs/* and nxt/* to src/* (git shows R082/R100 renames) and renames nxt_* to njs_*
 - H^1 build.sh: `-Inxt -Ibuild -Injs` and links `build/libnxt.a build/libnjs.a`
 - H^1 harness fields: nxt_array_t, nxt_lvlhsh_t, nxt_queue_t; includes nxt/nxt_*
-- H c58e524b8 changes to `-Inxt -Ibuild -Isrc`, links only build/libnjs.a, and rewrites the fields to njs_array_t/njs_lvlhsh_t/njs_queue_t
+- H c58e524b8 changes to `-Inxt -Ibuild -Isrc`, links only build/libnjs.a, and rewrites the fields to njs_arr_t/njs_lvlhsh_t/njs_queue_t
 

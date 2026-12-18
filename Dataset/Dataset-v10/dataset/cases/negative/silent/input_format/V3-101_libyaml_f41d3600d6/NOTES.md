@@ -6,10 +6,10 @@
 - harness: oss ['projects/libyaml/libyaml_scanner_fuzzer.c'] (target `libyaml_scanner_fuzzer`)
 
 ## 理由
-本次提交（流指示符不能再作为本地或简写标签的一部分）修改 libyaml 核心源码 src/scanner.c。改动落在解析/扫描主状态机的常规路径上：oss-fuzz 的 libyaml_scanner_fuzzer 只把字节交给 libyaml 的公开入口并按既有契约逐个消费 token/事件，既不设置也不查询被改动的内部状态；固定种子语料回放中改动行被反复求值（见 evidence），随机 fuzz 在多个种子下同样覆盖。harness 无需修改，属于隐式负样本。
+本次提交（流指示符不能再作为本地或简写标签的一部分）修改 libyaml 核心源码 src/scanner.c。改动落在解析/扫描主状态机的常规路径上：oss-fuzz 的 libyaml_scanner_fuzzer 只把字节交给 libyaml 的公开入口并按既有契约逐个消费 token/事件，既不设置也不查询被改动的内部状态；固定种子语料回放覆盖 8/9 行（line 2296 回放命中 0 次，fuzz seed 1 命中 1 次）；随机 fuzz 在多个种子下同样覆盖其余改动行。harness 无需修改，属于隐式负样本。
 
 ## Rationale
-This commit (Flow indicators can not be part of local or shorthand tags) changes libyaml's core src/scanner.c. The change lies on the ordinary path of the parse/scan state machine: the oss-fuzz libyaml_scanner_fuzzer only hands bytes to libyaml's public entry points and consumes tokens/events one by one per the existing contract, neither setting nor querying the internal state that was changed; the changed lines are evaluated repeatedly on the fixed seed corpus (see evidence) and random fuzzing reaches them in multiple seeds. No harness change is needed: a silent negative.
+This commit (Flow indicators can not be part of local or shorthand tags) changes libyaml's core src/scanner.c. The change lies on the ordinary path of the parse/scan state machine: the oss-fuzz libyaml_scanner_fuzzer only hands bytes to libyaml's public entry points and consumes tokens/events one by one per the existing contract, neither setting nor querying the internal state that was changed; 8 of the 9 selected lines are covered on the fixed seed corpus (line 2296 has 0 replay hits and is hit once by fuzz seed 1; see evidence), and random fuzzing reaches the remaining lines in multiple seeds. No harness change is needed: a silent negative.
 
 ## Verification summary
 ```json
