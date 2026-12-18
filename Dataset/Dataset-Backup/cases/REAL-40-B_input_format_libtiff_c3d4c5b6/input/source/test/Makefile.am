@@ -1,0 +1,148 @@
+# Tag Image File Format (TIFF) Software
+#
+# Copyright (C) 2004, Andrey Kiselev <dron@ak4719.spb.edu>
+#
+# Permission to use, copy, modify, distribute, and sell this software and
+# its documentation for any purpose is hereby granted without fee, provided
+# that (i) the above copyright notices and this permission notice appear in
+# all copies of the software and related documentation, and (ii) the names of
+# Sam Leffler and Silicon Graphics may not be used in any advertising or
+# publicity relating to the software without the specific, prior written
+# permission of Sam Leffler and Silicon Graphics.
+#
+# THE SOFTWARE IS PROVIDED "AS-IS" AND WITHOUT WARRANTY OF ANY KIND,
+# EXPRESS, IMPLIED OR OTHERWISE, INCLUDING WITHOUT LIMITATION, ANY
+# WARRANTY OF MERCHANTABILITY OR FITNESS FOR A PARTICULAR PURPOSE.
+#
+# IN NO EVENT SHALL SAM LEFFLER OR SILICON GRAPHICS BE LIABLE FOR
+# ANY SPECIAL, INCIDENTAL, INDIRECT OR CONSEQUENTIAL DAMAGES OF ANY KIND,
+# OR ANY DAMAGES WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS,
+# WHETHER OR NOT ADVISED OF THE POSSIBILITY OF DAMAGE, AND ON ANY THEORY OF
+# LIABILITY, ARISING OUT OF OR IN CONNECTION WITH THE USE OR PERFORMANCE
+# OF THIS SOFTWARE.
+
+# Process this file with automake to produce Makefile.in.
+#
+# The tests live in the 'unit' and 'system' subdirectories; this directory
+# only distributes the test images and reference files they read.
+
+AUTOMAKE_OPTIONS = 1.11 color-tests parallel-tests foreign
+
+SUBDIRS = . unit system
+
+# Environment parameters to be used during tests
+TESTS_ENVIRONMENT = \
+	MAKE="$(MAKE)" \
+	MAKEFLAGS="$(MAKEFLAGS)"
+
+EXTRA_DIST = \
+	$(REFFILES) \
+	$(IMAGES_EXTRA_DIST) \
+	$(CORPUS_IMAGES) \
+	CMakeLists.txt
+
+# This list should contain the references files
+# from the 'refs' subdirectory
+REFFILES = \
+	refs/o-tiff2ps-EPS1.ps \
+	refs/o-tiff2ps-PS1.ps \
+	refs/o-tiff2ps-PS2.ps \
+	refs/o-tiff2ps-PS3.ps \
+	refs/o-testfax4.tiff \
+	refs/o-testfax3_bug_513.tiff \
+	refs/o-testfax3_bug54_1dnoEOL.tiff \
+	refs/o-deflate-last-strip-extra-data.tiff
+
+# This list should contain all of the TIFF files in the 'images'
+# subdirectory which are intended to be used as input images for
+# tests.  All of these files should use the extension ".tiff".
+TIFFIMAGES = \
+	images/logluv-3c-16b.tiff \
+	images/minisblack-1c-16b.tiff \
+	images/minisblack-1c-8b.tiff \
+	images/minisblack-2c-8b-alpha.tiff \
+	images/miniswhite-1c-1b.tiff \
+	images/palette-1c-1b.tiff \
+	images/palette-1c-4b.tiff \
+	images/palette-1c-8b.tiff \
+	images/rgb-3c-16b.tiff \
+	images/rgb-3c-8b.tiff \
+	images/quad-tile.jpg.tiff \
+	images/quad-lzw-compat.tiff \
+	images/lzw-single-strip.tiff \
+	images/ojpeg_zackthecat_subsamp22_single_strip.tiff \
+	images/ojpeg_chewey_subsamp21_multi_strip.tiff \
+	images/ojpeg_single_strip_no_rowsperstrip.tiff \
+	images/ojpeg_separate_planes_missing_sos.tiff \
+	images/testfax4.tiff \
+	images/deflate-last-strip-extra-data.tiff \
+	images/custom_dir_EXIF_GPS.tiff \
+	images/testfax3_bug_513.tiff \
+	images/32bpp-None.tiff
+
+PNMIMAGES = \
+	images/minisblack-1c-8b.pgm \
+	images/miniswhite-1c-1b.pbm \
+	images/rgb-3c-16b.ppm \
+	images/rgb-3c-8b.ppm
+
+# This list should include all of the files in the 'images'
+# subdirectory which are intended to be distributed.  This may include
+# files which are not currently used by the tests.
+IMAGES_EXTRA_DIST = \
+	images/README.txt \
+	images/miniswhite-1c-1b.g3 \
+	images/test_float64_predictor2_le_lzw.tif \
+	images/test_float64_predictor2_be_lzw.tif \
+	images/tiff_with_subifd_chain.tif \
+	images/test_ifd_loop_to_self.tif \
+	images/test_ifd_loop_to_first.tif \
+	images/test_two_ifds.tif \
+	images/test_ifd_loop_subifd.tif \
+	images/webp_lossless_rgba_alpha_fully_opaque.tif \
+	images/32bpp-None-jpeg.tiff \
+	images/testfax3_bug54_1dnoEOL.tif \
+	$(PNMIMAGES) \
+	$(TIFFIMAGES)
+
+CORPUS_IMAGES = \
+	images/corpus/README.md \
+	images/corpus/SHA256SUMS \
+	images/corpus/generate.py \
+	images/corpus/complex-big-endian.tif \
+	images/corpus/external-overview.tif \
+	images/corpus/external-overview.tif.ovr \
+	images/corpus/orientation-alpha.tif \
+	images/corpus/packed-fax.tif \
+	images/corpus/pyramid-mask.tif \
+	images/corpus/gdal/LICENSE.txt \
+	images/corpus/gdal/byte.tif \
+	images/corpus/gdal/byte_little_endian_golden.tif \
+	images/corpus/gdal/byte_with_ovr.tif \
+	images/corpus/gdal/bigtiff_four_strip_be_short.tif \
+	images/corpus/gdal/bigtiff_one_block_long8.tif \
+	images/corpus/gdal/cfloat32.tif \
+	images/corpus/gdal/cint16.tif \
+	images/corpus/gdal/float16.tif \
+	images/corpus/gdal/float24.tif \
+	images/corpus/tubhiswt-2D/tubhiswt_C0.ome.tif \
+	images/corpus/tubhiswt-2D/tubhiswt_C1.ome.tif
+
+# memcheck: valgrind's memory access checker.
+#
+# The suppressions which come with valgrind are sometimes insufficient
+# to handle certain system library aspects which may be reported and
+# which are unrelated to libtiff.  When first starting with a new
+# system (or after a major system update), it is good to execute the
+# test suite (known to already be passing!) like 'make memcheck
+# VALGRIND_EXTRA_OPTS=--gen-suppressions=all' to create valgrind
+# suppression entries in the test log.  Make sure that none of the
+# suppressions are due to libtiff itself.  Tell valgrind about the
+# suppressions by creating a .valgrindrc file with content like:
+# --memcheck:suppressions=mysupp.supp
+memcheck:
+	$(MAKE) $(AM_MAKEFLAGS) check \
+	LOG_COMPILER='valgrind --tool=memcheck --leak-check=full \
+	--read-var-info=yes --error-exitcode=2 --track-origins=yes \
+	--num-callers=12 --quiet --trace-children=yes \
+	$(VALGRIND_EXTRA_OPTS)'
