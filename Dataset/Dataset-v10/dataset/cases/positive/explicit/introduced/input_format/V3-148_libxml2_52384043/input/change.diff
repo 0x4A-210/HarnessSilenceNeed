@@ -1,0 +1,311 @@
+diff --git a/SAX2.c b/SAX2.c
+index 103cfaff20c12c87160e274a59de8711dae37704..3f5624d14658e61b9f05e7f951360378f11cc78d 100644
+--- a/SAX2.c
++++ b/SAX2.c
+@@ -427,8 +427,8 @@ xmlSAX2ResolveEntity(void *ctx, const xmlChar *publicId,
+     if (xmlStrlen(URI) > XML_MAX_URI_LENGTH) {
+         xmlFatalErr(ctxt, XML_ERR_RESOURCE_LIMIT, "URI too long");
+     } else {
+-        ret = xmlLoadExternalEntity((const char *) URI,
+-                                    (const char *) publicId, ctxt);
++        ret = xmlLoadResource(ctxt, (const char *) URI,
++                              (const char *) publicId, XML_RESOURCE_DTD);
+     }
+ 
+     xmlFree(URI);
+diff --git a/include/libxml/parser.h b/include/libxml/parser.h
+index c88e3f2e128d41c260f159cdee1fc9bb788036dd..f19657115a9fc6fb526a8d3b53f3489314b9c27f 100644
+--- a/include/libxml/parser.h
++++ b/include/libxml/parser.h
+@@ -36,6 +36,16 @@ extern "C" {
+  */
+ #define XML_DEFAULT_VERSION	"1.0"
+ 
++typedef enum {
++    XML_RESOURCE_UNKNOWN = 0,
++    XML_RESOURCE_MAIN_DOCUMENT,
++    XML_RESOURCE_DTD,
++    XML_RESOURCE_GENERAL_ENTITY,
++    XML_RESOURCE_PARAMETER_ENTITY,
++    XML_RESOURCE_XINCLUDE,
++    XML_RESOURCE_XINCLUDE_TEXT
++} xmlResourceType;
++
+ /**
+  * xmlParserInput:
+  *
+@@ -161,7 +171,7 @@ typedef struct _xmlAttrHashBucket xmlAttrHashBucket;
+ 
+ typedef int
+ (*xmlResourceLoader)(void *ctxt, const char *url, const char *publicId,
+-                     int type, int flags, xmlParserInputPtr *out);
++                     xmlResourceType type, int flags, xmlParserInputPtr *out);
+ 
+ /**
+  * xmlParserCtxt:
+diff --git a/include/private/parser.h b/include/private/parser.h
+index ea2880f121e9dbd77b4e7ea652110a2f988acb2a..1c18de24f9fac0a246b2bcda0fa2b35f0deab92b 100644
+--- a/include/private/parser.h
++++ b/include/private/parser.h
+@@ -88,6 +88,9 @@ xmlParserNsUpdateSax(xmlParserCtxtPtr ctxt, const xmlChar *prefix,
+ XML_HIDDEN void *
+ xmlParserNsLookupSax(xmlParserCtxtPtr ctxt, const xmlChar *prefix);
+ 
++XML_HIDDEN xmlParserInputPtr
++xmlLoadResource(xmlParserCtxtPtr ctxt, const char *url, const char *publicId,
++                xmlResourceType type);
+ XML_HIDDEN xmlParserInputPtr
+ xmlNewInputURL(xmlParserCtxtPtr ctxt, const char *url, const char *publicId,
+                const char *encoding, int flags);
+diff --git a/parser.c b/parser.c
+index f4b8baca0eaa1ee97dfdb2de4d4f4c3b29dd1888..185d80a8dc8bac526a7f5b2661c2d93a48752642 100644
+--- a/parser.c
++++ b/parser.c
+@@ -7883,9 +7883,7 @@ xmlParsePEReference(xmlParserCtxtPtr ctxt)
+  * @ctxt:  an XML parser context
+  * @entity: an unloaded system entity
+  *
+- * Load the original content of the given system entity from the
+- * ExternalID/SystemID given. This is to be used for Included in Literal
+- * http://www.w3.org/TR/REC-xml/#inliteral processing of entities references
++ * Load the content of an entity.
+  *
+  * Returns 0 in case of success and -1 in case of failure
+  */
+@@ -7895,6 +7893,7 @@ xmlLoadEntityContent(xmlParserCtxtPtr ctxt, xmlEntityPtr entity) {
+     xmlParserInputPtr *oldinputTab;
+     const xmlChar *oldencoding;
+     xmlChar *content = NULL;
++    xmlResourceType rtype;
+     size_t length, i;
+     int oldinputNr, oldinputMax;
+     int ret = -1;
+@@ -7909,8 +7908,13 @@ xmlLoadEntityContent(xmlParserCtxtPtr ctxt, xmlEntityPtr entity) {
+         return(-1);
+     }
+ 
+-    input = xmlLoadExternalEntity((char *) entity->URI,
+-           (char *) entity->ExternalID, ctxt);
++    if (entity->etype == XML_EXTERNAL_PARAMETER_ENTITY)
++        rtype = XML_RESOURCE_PARAMETER_ENTITY;
++    else
++        rtype = XML_RESOURCE_GENERAL_ENTITY;
++
++    input = xmlLoadResource(ctxt, (char *) entity->URI,
++                            (char *) entity->ExternalID, rtype);
+     if (input == NULL)
+         return(-1);
+ 
+@@ -12171,7 +12175,8 @@ xmlParseCtxtExternalEntity(xmlParserCtxtPtr ctxt, const xmlChar *URL,
+     if (ctxt == NULL)
+         return(XML_ERR_ARGUMENT);
+ 
+-    input = xmlLoadExternalEntity((char *)URL, (char *)ID, ctxt);
++    input = xmlLoadResource(ctxt, (char *) URL, (char *) ID,
++                            XML_RESOURCE_GENERAL_ENTITY);
+     if (input == NULL)
+         return(ctxt->errNo);
+ 
+@@ -12637,7 +12642,8 @@ xmlCreateEntityParserCtxt(const xmlChar *URL, const xmlChar *ID,
+             URL = uri;
+     }
+ 
+-    input = xmlLoadExternalEntity((char *)URL, (char *)ID, ctxt);
++    input = xmlLoadResource(ctxt, (char *) URL, (char *) ID,
++                            XML_RESOURCE_UNKNOWN);
+     if (input == NULL)
+         goto error;
+ 
+@@ -12685,7 +12691,7 @@ xmlCreateURLParserCtxt(const char *filename, int options)
+     xmlCtxtUseOptions(ctxt, options);
+     ctxt->linenumbers = 1;
+ 
+-    input = xmlLoadExternalEntity(filename, NULL, ctxt);
++    input = xmlLoadResource(ctxt, filename, NULL, XML_RESOURCE_MAIN_DOCUMENT);
+     if (input == NULL) {
+ 	xmlFreeParserCtxt(ctxt);
+ 	return(NULL);
+diff --git a/parserInternals.c b/parserInternals.c
+index 32f396332b74f4a5c16a708ad8ff82f5ff8ff84a..2bee5bdd2b9390c99ad6948e78a6d5eef86e6a82 100644
+--- a/parserInternals.c
++++ b/parserInternals.c
+@@ -1575,7 +1575,7 @@ xmlNewInputURL(xmlParserCtxtPtr ctxt, const char *url, const char *publicId,
+     if ((ctxt == NULL) || (url == NULL))
+ 	return(NULL);
+ 
+-    input = xmlLoadExternalEntity(url, publicId, ctxt);
++    input = xmlLoadResource(ctxt, url, publicId, XML_RESOURCE_MAIN_DOCUMENT);
+     if (input == NULL)
+         return(NULL);
+ 
+@@ -1992,8 +1992,15 @@ xmlNewEntityInputStream(xmlParserCtxtPtr ctxt, xmlEntityPtr ent) {
+         input = xmlNewInputString(ctxt, NULL, (const char *) ent->content,
+                                   NULL, XML_INPUT_BUF_STATIC);
+     } else if (ent->URI != NULL) {
+-        input = xmlLoadExternalEntity((char *) ent->URI,
+-                                      (char *) ent->ExternalID, ctxt);
++        xmlResourceType rtype;
++
++        if (ent->etype == XML_EXTERNAL_PARAMETER_ENTITY)
++            rtype = XML_RESOURCE_PARAMETER_ENTITY;
++        else
++            rtype = XML_RESOURCE_GENERAL_ENTITY;
++
++        input = xmlLoadResource(ctxt, (char *) ent->URI,
++                                (char *) ent->ExternalID, rtype);
+     } else {
+         return(NULL);
+     }
+@@ -2381,6 +2388,53 @@ xmlCtxtSetResourceLoader(xmlParserCtxtPtr ctxt, xmlResourceLoader loader,
+     ctxt->resourceCtxt = vctxt;
+ }
+ 
++/**
++ * xmlLoadResource:
++ * @ctxt:  parser context
++ * @url:  the URL for the entity to load
++ * @publicId:  the Public ID for the entity to load
++ * @type:  resource type
++ *
++ * Returns the xmlParserInputPtr or NULL in case of error.
++ */
++xmlParserInputPtr
++xmlLoadResource(xmlParserCtxtPtr ctxt, const char *url, const char *publicId,
++                xmlResourceType type) {
++    char *canonicFilename;
++    xmlParserInputPtr ret;
++
++    if (url == NULL)
++        return(NULL);
++
++    if ((ctxt != NULL) && (ctxt->resourceLoader != NULL)) {
++        int flags = 0;
++        int code;
++
++        if ((ctxt->options & XML_PARSE_NO_UNZIP) == 0)
++            flags |= XML_INPUT_UNZIP;
++        if ((ctxt->options & XML_PARSE_NONET) == 0)
++            flags |= XML_INPUT_NETWORK;
++
++        code = ctxt->resourceLoader(ctxt->resourceCtxt, url, publicId, flags,
++                                    type, &ret);
++        if (code != XML_ERR_OK) {
++            xmlCtxtErrIO(ctxt, code, url);
++            return(NULL);
++        }
++        return(ret);
++    }
++
++    canonicFilename = (char *) xmlCanonicPath((const xmlChar *) url);
++    if (canonicFilename == NULL) {
++        xmlCtxtErrMemory(ctxt);
++        return(NULL);
++    }
++
++    ret = xmlCurrentExternalEntityLoader(canonicFilename, publicId, ctxt);
++    xmlFree(canonicFilename);
++    return(ret);
++}
++
+ /**
+  * xmlLoadExternalEntity:
+  * @URL:  the URL for the entity to load
+@@ -2414,39 +2468,7 @@ xmlCtxtSetResourceLoader(xmlParserCtxtPtr ctxt, xmlResourceLoader loader,
+ xmlParserInputPtr
+ xmlLoadExternalEntity(const char *URL, const char *ID,
+                       xmlParserCtxtPtr ctxt) {
+-    char *canonicFilename;
+-    xmlParserInputPtr ret;
+-
+-    if (URL == NULL)
+-        return(NULL);
+-
+-    if ((ctxt != NULL) && (ctxt->resourceLoader != NULL)) {
+-        int flags = 0;
+-        int code;
+-
+-        if ((ctxt->options & XML_PARSE_NO_UNZIP) == 0)
+-            flags |= XML_INPUT_UNZIP;
+-        if ((ctxt->options & XML_PARSE_NONET) == 0)
+-            flags |= XML_INPUT_NETWORK;
+-
+-        code = ctxt->resourceLoader(ctxt->resourceCtxt, URL, ID, flags,
+-                                    0, &ret);
+-        if (code != XML_ERR_OK) {
+-            xmlCtxtErrIO(ctxt, code, URL);
+-            return(NULL);
+-        }
+-        return(ret);
+-    }
+-
+-    canonicFilename = (char *) xmlCanonicPath((const xmlChar *) URL);
+-    if (canonicFilename == NULL) {
+-        xmlCtxtErrMemory(ctxt);
+-        return(NULL);
+-    }
+-
+-    ret = xmlCurrentExternalEntityLoader(canonicFilename, ID, ctxt);
+-    xmlFree(canonicFilename);
+-    return(ret);
++    return(xmlLoadResource(ctxt, URL, ID, XML_RESOURCE_UNKNOWN));
+ }
+ 
+ /************************************************************************
+diff --git a/runsuite.c b/runsuite.c
+index f13fc12195f3ed2107db6416eec05dbad514045c..0b592b0c0d6b554c4a7399c7f91158294e01eaf3 100644
+--- a/runsuite.c
++++ b/runsuite.c
+@@ -115,7 +115,8 @@ static int addEntity(char *name, char *content) {
+ 
+ static int
+ testResourceLoader(void *vctxt ATTRIBUTE_UNUSED, const char *URL,
+-                   const char *ID ATTRIBUTE_UNUSED, int type ATTRIBUTE_UNUSED,
++                   const char *ID ATTRIBUTE_UNUSED,
++                   xmlResourceType type ATTRIBUTE_UNUSED,
+                    int flags ATTRIBUTE_UNUSED, xmlParserInputPtr *out) {
+     int i;
+ 
+diff --git a/xinclude.c b/xinclude.c
+index 582f9eda6567882c55f48aed7076bd72bcbf3d1d..b3db1daf0297eb827864b40cffa848b0d502d70c 100644
+--- a/xinclude.c
++++ b/xinclude.c
+@@ -28,6 +28,7 @@
+ 
+ #include "private/buf.h"
+ #include "private/error.h"
++#include "private/parser.h"
+ #include "private/tree.h"
+ #include "private/xinclude.h"
+ 
+@@ -342,7 +343,7 @@ xmlXIncludeParseFile(xmlXIncludeCtxtPtr ctxt, const char *URL) {
+ 
+     xmlCtxtUseOptions(pctxt, ctxt->parseFlags);
+ 
+-    inputStream = xmlLoadExternalEntity(URL, NULL, pctxt);
++    inputStream = xmlLoadResource(pctxt, URL, NULL, XML_RESOURCE_XINCLUDE);
+     if (inputStream == NULL)
+         goto error;
+ 
+@@ -1656,7 +1657,8 @@ xmlXIncludeLoadTxt(xmlXIncludeCtxtPtr ctxt, xmlXIncludeRefPtr ref) {
+         xmlCtxtSetResourceLoader(pctxt, ctxt->resourceLoader,
+                                  ctxt->resourceCtxt);
+ 
+-    inputStream = xmlLoadExternalEntity((const char*)url, NULL, pctxt);
++    inputStream = xmlLoadResource(pctxt, (const char*) url, NULL,
++                                  XML_RESOURCE_XINCLUDE_TEXT);
+     if (inputStream == NULL) {
+         if (pctxt->errNo == XML_ERR_NO_MEMORY)
+             xmlXIncludeErrMemory(ctxt);
+diff --git a/xmllint.c b/xmllint.c
+index 77b4b2bfabe65e6f048d1251a18259c06ee5e953..2864d8b6afd7989409faf0aeaa1cf88fa33b7f9d 100644
+--- a/xmllint.c
++++ b/xmllint.c
+@@ -228,7 +228,7 @@ static xmlResourceLoader defaultResourceLoader = NULL;
+ 
+ static int
+ xmllintResourceLoader(void *ctxt ATTRIBUTE_UNUSED, const char *URL,
+-                      const char *ID, int type, int flags,
++                      const char *ID, xmlResourceType type, int flags,
+ 		      xmlParserInputPtr *out) {
+     int code;
+     int i;
