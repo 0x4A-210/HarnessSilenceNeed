@@ -1,0 +1,33 @@
+{
+  "case_id": "V3-42",
+  "project": "zlib",
+  "old_product": "// Changed production excerpt: deflate.c @@ -671,6 +670,8 @@ int ZEXPORT deflateResetKeep(z_streamp strm) {\n        adler32(0L, Z_NULL, 0);\n    s->last_flush = -2;\n\n    _tr_init(s);\n\n    return Z_OK;\n\n// Changed production excerpt: deflate.c @@ -445,7 +445,6 @@ int ZEXPORT deflateInit2_(z_streamp strm, int level, int method,\n    s->status = INIT_STATE;     /* to pass state test in deflateReset() */\n\n    s->wrap = wrap;\n    s->gzhead = Z_NULL;\n    s->w_bits = (uInt)windowBits;\n    s->w_size = 1 << s->w_bits;\n    s->w_mask = s->w_size - 1;",
+  "new_product": "// Changed production excerpt: deflate.c @@ -671,6 +670,8 @@ int ZEXPORT deflateResetKeep(z_streamp strm) {\n        adler32(0L, Z_NULL, 0);\n    s->last_flush = -2;\n\n    s->gzhead = Z_NULL;\n\n    _tr_init(s);\n\n    return Z_OK;\n\n// Changed production excerpt: deflate.c @@ -445,7 +445,6 @@ int ZEXPORT deflateInit2_(z_streamp strm, int level, int method,\n    s->status = INIT_STATE;     /* to pass state test in deflateReset() */\n\n    s->wrap = wrap;\n    s->w_bits = (uInt)windowBits;\n    s->w_size = 1 << s->w_bits;\n    s->w_mask = s->w_size - 1;",
+  "old_test": "// Fuzz harness: oss-fuzz\\example_flush_fuzzer.c\n/* Copyright 2022 Google LLC\nLicensed under the Apache License, Version 2.0 (the \"License\");\nyou may not use this file except in compliance with the License.\nYou may obtain a copy of the License at\n      http://www.apache.org/licenses/LICENSE-2.0\nUnless required by applicable law or agreed to in writing, software\ndistributed under the License is distributed on an \"AS IS\" BASIS,\nWITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.\nSee the License for the specific language governing permissions and\nlimitations under the License.\n*/\n\n#include <stdio.h>\n#include <stddef.h>\n#include <stdint.h>\n#include <string.h>\n#include <assert.h>\n#include <stdlib.h>\n#include <inttypes.h>\n#include \"zlib.h\"\n\n#define CHECK_ERR(err, msg) { \\\n    if (err != Z_OK) { \\\n        fprintf(stderr, \"%s error: %d\\n\", msg, err); \\\n        return 0; \\\n    } \\\n}\n\nstatic const uint8_t *data;\nstatic size_t dataLen;\nstatic alloc_func zalloc = NULL;\nstatic free_func zfree = NULL;\n\n/* ===========================================================================\n * Test deflate() with full flush\n */\nint test_flush(unsigned char *compr, z_size_t *comprLen) {\n  z_stream c_stream; /* compression stream */\n  int err;\n  unsigned int len = dataLen;\n\n  c_stream.zalloc = zalloc;\n  c_stream.zfree = zfree;\n  c_stream.opaque = (void *)0;\n\n  err = deflateInit(&c_stream, Z_DEFAULT_COMPRESSION);\n  CHECK_ERR(err, \"deflateInit\");\n\n  c_stream.next_in = (Bytef *)data;\n  c_stream.next_out = compr;\n  c_stream.avail_in = 3;\n  c_stream.avail_out = (unsigned int)*comprLen;\n  err = deflate(&c_stream, Z_FULL_FLUSH);\n  CHECK_ERR(err, \"deflate flush 1\");\n\n  compr[3]++; /* force an error in first compressed block */\n  c_stream.avail_in = len - 3;\n\n  err = deflate(&c_stream, Z_FINISH);\n  if (err != Z_STREAM_END) {\n    CHECK_ERR(err, \"deflate flush 2\");\n  }\n  err = deflateEnd(&c_stream);\n  CHECK_ERR(err, \"deflateEnd\");\n\n  *comprLen = (z_size_t)c_stream.total_out;\n\n  return 0;\n}\n\n/* ===========================================================================\n * Test inflateSync()\n */\nint test_sync(unsigned char *compr, size_t comprLen, unsigned char *uncompr,\n               size_t uncomprLen) {\n  int err;\n  z_stream d_stream; /* decompression stream */\n\n  d_stream.zalloc = zalloc;\n  d_stream.zfree = zfree;\n  d_stream.opaque = (void *)0;\n\n  d_stream.next_in = compr;\n  d_stream.avail_in = 2; /* just read the zlib header */\n\n  err = inflateInit(&d_stream);\n  CHECK_ERR(err, \"inflateInit\");\n\n  d_stream.next_out = uncompr;\n  d_stream.avail_out = (unsigned int)uncomprLen;\n\n  err = inflate(&d_stream, Z_NO_FLUSH);\n  CHECK_ERR(err, \"inflate\");\n\n  d_stream.avail_in = (unsigned int)comprLen - 2; /* read all compressed data */\n  err = inflateSync(&d_stream); /* but skip the damaged part */\n  CHECK_ERR(err, \"inflateSync\");\n\n  err = inflate(&d_stream, Z_FINISH);\n  if (err != Z_DATA_ERROR && err != Z_STREAM_END) {\n    fprintf(stderr, \"inflate should report DATA_ERROR or Z_STREAM_END\\n\");\n    /* v1.1.11= reports DATA_ERROR because of incorrect adler32. v1.1.12+ reports Z_STREAM END because it skips the adler32 check. */\n    return 0;\n  }\n  err = inflateEnd(&d_stream);\n  CHECK_ERR(err, \"inflateEnd\");\n  return 0;\n}\n\nint LLVMFuzzerTestOneInput(const uint8_t *d, size_t size) {\n  size_t comprLen = 100 + 2 * compressBound(size);\n  size_t uncomprLen = size;\n  uint8_t *compr, *uncompr;\n\n  /* Discard inputs larger than 1Mb. */\n  static size_t kMaxSize = 1024 * 1024;\n\n  // This test requires at least 3 bytes of input data.\n  if (size <= 3 || size > kMaxSize)\n    return 0;\n\n  data = d;\n  dataLen = size;\n  compr = (uint8_t *)calloc(1, comprLen);\n  uncompr = (uint8_t *)calloc(1, uncomprLen);\n\n  test_flush(compr, &comprLen);\n  test_sync(compr, comprLen, uncompr, uncomprLen);\n\n  free(compr);\n  free(uncompr);\n\n  /* This function must return 0. */\n  return 0;\n}\n",
+  "audit": {
+    "source_diff_sha256": "8c16dc7e905169e51e0fceeca0210da20c4655572473b1472516e098f48d606b",
+    "experience_tokens_est": 15975,
+    "harness_tokens_est": 1081,
+    "source_tokens_est": 352,
+    "total_prompt_tokens_est": 17908,
+    "total_production_hunks": 2,
+    "selected_hunks": [
+      {
+        "hunk_index": 1,
+        "path": "deflate.c",
+        "relevance_score": 11,
+        "old_clipped": false,
+        "new_clipped": false
+      },
+      {
+        "hunk_index": 0,
+        "path": "deflate.c",
+        "relevance_score": 0,
+        "old_clipped": false,
+        "new_clipped": false
+      }
+    ],
+    "omitted_hunk_indices": [],
+    "selection_method": "identifier overlap with harness, then original order; clipped head/tail for oversized hunks"
+  }
+}
