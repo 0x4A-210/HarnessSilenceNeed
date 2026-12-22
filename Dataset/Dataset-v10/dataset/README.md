@@ -78,7 +78,7 @@ verification/   实验记录和修复 diff
 | 阳性的引入方式 | 本次 48，非本次 48 |
 | ground truth | counterfactual_fix 20, coupled_commit 2, experiment 96, historical_fix 24, maintainer_fix 20, oss_fuzz_fix 28, static_analysis 2 |
 | 变更来源 | real 13, real_commit 148, real_commit_lib_hunks_only 4, real_github 1, upstream 26 |
-| 项目 | binutils 1, binutils-gas 1, brotli 3, bzip2 1, c-ares 1, cairo 2, cjson 3, cmark 17, expat 6, flac 1, fmt 1, gdk-pixbuf 1, giflib 1, glslang 1, haproxy 3, inih 2, jansson 4, jbig2dec 2, jq 1, json-c 2, kimageformats 2, lcms 1, libarchive 1, libavif 1, libcbor 9, libevent 2, libexif 1, libjpeg-turbo 1, libmicrohttpd2 1, libplist 9, libpng 2, libraw 1, libspng 3, libucl 2, libxml2 10, libyaml 7, lz4 8, lzo 1, mbedtls 1, md4c 8, memcached 1, miniz 2, nghttp2 5, nginx 1, njs 1, nlohmann-json 2, ntpsec 2, openexr 1, openh264 1, opus 1, pcre2 13, postgresql 1, pugixml 2, quickjs 1, spdlog 1, speex 1, tidy-html5 1, tinyobjloader 1, tinyxml2 1, unbound 2, utf8proc 2, wabt 1, wasm3 4, xz 4, yara 1, zlib 6, zstd 8 |
+| 项目 | binutils 1, binutils-gas 1, brotli 3, bzip2 1, c-ares 1, cairo 2, cjson 3, cmark 17, expat 6, flac 1, fmt 1, gdk-pixbuf 1, giflib 1, glslang 1, haproxy 3, inih 2, jansson 4, jbig2dec 1, jq 1, json-c 2, kimageformats 2, lcms 1, libarchive 1, libavif 1, libcbor 9, libevent 2, libexif 1, libjpeg-turbo 1, libmicrohttpd2 1, libplist 9, libpng 2, libraw 1, libspng 3, libucl 2, libxml2 10, libyaml 7, lz4 8, lzo 1, mbedtls 1, md4c 8, memcached 1, miniz 2, nghttp2 5, njs 1, nlohmann-json 2, ntpsec 2, openexr 1, openh264 1, opus 1, pcre2 14, postgresql 1, pugixml 2, quickjs 1, spdlog 1, speex 1, tidy-html5 1, tinyobjloader 1, tinyxml2 1, unbound 3, utf8proc 2, wabt 1, wasm3 4, xz 4, yara 1, zlib 6, zstd 8 |
 
 ## 样本一览
 
@@ -231,7 +231,7 @@ verification/   实验记录和修复 diff
 | V3-145 | V3-145_cmark_1252411448 | 阴 | 显式 | — | input_format | experiment | [1252411448](https://github.com/commonmark/cmark/commit/12524114480b87a1ea16be8e84df5b9945297d02) (2026-10-10) |
 | V3-146 | V3-146_zlib_63a623cb69 | 阳 | 显式 | 非本次 | api | oss_fuzz_fix | [63a623cb69](https://github.com/madler/zlib/commit/63a623cb69cca9c562cce651c578ad4160c2cf00) (2026-03-09) |
 | V3-147 | V3-147_glslang_589431af5c | 阳 | 显式 | 本次 | configuration | historical_fix | [589431af5c](https://github.com/KhronosGroup/glslang/commit/589431af5c86b0be3cc23175258451be1f5d25b3) (2023-08-09) |
-| V3-148 | V3-148_jbig2dec_27817ffbb6 | 阳 | 显式 | 本次 | input_format | historical_fix | [27817ffbb6](https://github.com/ArtifexSoftware/jbig2dec/commit/27817ffbb6aa4ba9d3ef4601538c1f83a74de5b9) (2026-10-13) |
+| V3-148 | V3-148_pcre2_1e78b77382 | 阳 | 显式 | 本次 | input_format | maintainer_fix | [1e78b77382](https://github.com/PCRE2Project/pcre2/commit/1e78b77382564b4cc9991e486652d4b105d8ee35) (2023-08-06) |
 | V3-149 | V3-149_quickjs_3b45d155c7 | 阳 | 隐式 | 非本次 | input_format | historical_fix | [3b45d155c7](https://github.com/bellard/quickjs/commit/3b45d155c77bbdfe9177b1e03db830d2aff0b2a8) (2024-03-23) |
 | V3-150 | V3-150_giflib_ee776f920f | 阳 | 隐式 | 非本次 | state | historical_fix | [ee776f920f](https://sourceforge.net/p/giflib/code/ci/ee776f920f144262f938738619a69e7d0af8e1ca/) (2019-02-11) |
 | V3-151 | V3-151_openexr_0963ff1c4f | 阳 | 隐式 | 非本次 | state | historical_fix | [0963ff1c4f](https://github.com/AcademySoftwareFoundation/openexr/commit/0963ff1c4fcb3e748a9386685622747bfef00eb1) (2020-08-28) |
@@ -260,7 +260,7 @@ verification/   实验记录和修复 diff
 | V3-174 | V3-174_lzo_0083878c23 | 阳 | 显式 | 非本次 | input_format | historical_fix | [0083878c23](https://github.com/nemequ/lzo/commit/0083878c235a89ef96a009d1ff0b500f3a364e4b) (2017-03-01) |
 | V3-175 | V3-175_jbig2dec_7e45faa81d | 阳 | 显式 | 非本次 | state | historical_fix | [7e45faa81d](https://github.com/ArtifexSoftware/jbig2dec/commit/7e45faa81deadc4a3b4419a9e76a17782e8034f4) (2020-02-12) |
 | V3-176 | V3-176_haproxy_5b52df4c4d | 阳 | 显式 | 本次 | api | oss_fuzz_fix | [5b52df4c4d](https://github.com/haproxy/haproxy/commit/5b52df4c4d05ddcbcfdec9792520d2495614547c) (2024-08-07) |
-| V3-177 | V3-177_nginx_b6b2a45fb6 | 阳 | 显式 | 本次 | state | historical_fix | [b6b2a45fb6](https://github.com/nginx/nginx/commit/b6b2a45fb6824185889373cc0af070c4a90c1b4a) (2021-09-30) |
+| V3-177 | V3-177_unbound_fdd5f8ff8 | 阳 | 显式 | 本次 | state | oss_fuzz_fix | [fdd5f8ff83](https://github.com/NLnetLabs/unbound/commit/fdd5f8ff835edb7af044bdab298f2f1fcd6431eb) (2023-09-07) |
 | V3-178 | V3-178_zlib_51b2667cb4 | 阳 | 显式 | 非本次 | mix（lifecycle, input_format） | oss_fuzz_fix | [51b2667cb4](https://github.com/madler/zlib/commit/51b2667cb4e02a583a8be55abd995421dccbfec0) (2026-03-27) |
 | V3-179 | V3-179_wasm3_ea6ad90913 | 阴 | 显式 | — | input_format | experiment | [ea6ad90913](https://github.com/wasm3/wasm3/commit/ea6ad909139a22d224c5d77796421d6ffa91b05f) (2026-09-25) |
 | V3-180 | V3-180_wasm3_4d860236c6 | 阴 | 显式 | — | configuration | experiment | [4d860236c6](https://github.com/wasm3/wasm3/commit/4d860236c6a59db33d9a00c2c092e5e90fc58402) (2026-09-23) |
