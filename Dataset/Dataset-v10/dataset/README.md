@@ -2,7 +2,7 @@
 
 主集共 **192** 条样本，来自当前 `cases/` 目录中的真实 commit / 上游变更，没有构造数据。每条样本给出一次库变更和当时的 fuzz harness，任务是判断 harness 是否已经退化、需要更新。
 
-schema 3.0 · 按当前 cases 实际状态更新于 2026-12-09
+schema 3.0 · 按当前 cases 实际状态更新于 2026-12-25
 
 ## 目录结构
 
@@ -162,7 +162,7 @@ verification/   实验记录和修复 diff
 | V3-76 | V3-76_inih_8e06f6b77b | 阴 | 显式 | — | input_format | experiment | [8e06f6b77b](https://github.com/benhoyt/inih/commit/8e06f6b77b5d4471bdc6d85ada81b67d37354a5c) (2025-10-25) |
 | V3-77 | V3-77_libxml2_b06e036416 | 阴 | 显式 | — | configuration | experiment | [b06e036416](https://github.com/GNOME/libxml2/commit/b06e036416129bfafb8c288e8d9a9727e1ba50c2) (2026-05-04) |
 | V3-78 | V3-78_cmark_33a3c4ddfa | 阴 | 隐式 | — | state | experiment | [33a3c4ddfa](https://github.com/commonmark/cmark/commit/33a3c4ddfa45701bbcb127f457e6cd989824903d) (2026-10-10) |
-| V3-79 | V3-79_xz_9b4841c671 | 阴 | 显式 | — | state | experiment | [9b4841c671](https://github.com/tukaani-project/xz/commit/9b4841c671e63d49d210f9753cb118515a381f0a) (2026-11-04) |
+| V3-79 | V3-79_xz_eb518446e5 | 阴 | 显式 | — | state | experiment | [eb518446e5](https://github.com/tukaani-project/xz/commit/eb518446e578acf079abae5f1ce28db7b6e59bc1) (2024-02-14) |
 | V3-80 | V3-80_libxml2_e41032ae9f | 阴 | 显式 | — | lifecycle | experiment | [e41032ae9f](https://github.com/GNOME/libxml2/commit/e41032ae9f94d0db2d1074eb68ac7d69bd9e0992) (2026-04-24) |
 | V3-81 | V3-81_inih_2bbdec4a36 | 阴 | 隐式 | — | configuration | experiment | [2bbdec4a36](https://github.com/benhoyt/inih/commit/2bbdec4a366c8c39746ee0982e7ca0febbb044b6) (2026-09-27) |
 | V3-82 | V3-82_pcre2_49d26bca00 | 阴 | 隐式 | — | configuration | experiment | [49d26bca00](https://github.com/PCRE2Project/pcre2/commit/49d26bca00694ae940adde6d8bd056d8bfc168fa) (2026-11-17) |
